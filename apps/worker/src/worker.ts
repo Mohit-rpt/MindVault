@@ -30,6 +30,7 @@ export class WorkerService {
   private bullWorkers: Worker<ProcessDocumentJobPayload>[] = [];
   private bullWorkersByQueue: Map<string, Worker<ProcessDocumentJobPayload>> = new Map();
   private registeredWorkspaces: Set<string> = new Set();
+  private restrictedWorkspaces: Set<string> | null = null;
   private discoveryIntervalTimer: NodeJS.Timeout | null = null;
   private workerOptions: any = null;
   private forceLiveBullMQ = false;
@@ -69,26 +70,78 @@ export class WorkerService {
     return this.bullWorker || this.bullWorkers[0] || null;
   }
 
-  public async resolveWorkspaces(options?: { workspaceIds?: string[] }): Promise<string[]> {
-    if (options?.workspaceIds && options.workspaceIds.length > 0) {
-      return [
-        ...new Set(
-          options.workspaceIds
-            .map((id) => id.trim())
-            .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null'),
-        ),
-      ];
+  public getBullWorkersByQueue(): Map<string, Worker<ProcessDocumentJobPayload>> {
+    return new Map(this.bullWorkersByQueue);
+  }
+
+  public getRegisteredQueues(): string[] {
+    return Array.from(this.bullWorkersByQueue.keys());
+  }
+
+  public isDiscoveryTimerActive(): boolean {
+    return this.discoveryIntervalTimer !== null;
+  }
+
+  public async resolveWorkspaces(options?: {
+    workspaceIds?: string[];
+    enableDiscoveryTimer?: boolean;
+  }): Promise<string[]> {
+    if (options?.workspaceIds) {
+      if (options.workspaceIds.length > 0) {
+        const filtered = options.workspaceIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null');
+        if (filtered.length === 0) {
+          throw new Error('options.workspaceIds was provided but contains no valid workspace IDs');
+        }
+        return [...new Set(filtered)];
+      }
     }
-    if (process.env.AUTHORIZED_WORKSPACE_IDS) {
-      const ids = process.env.AUTHORIZED_WORKSPACE_IDS.split(',')
+
+    const hasSingleEnv = process.env.AUTHORIZED_WORKSPACE_ID !== undefined;
+    const hasMultiEnv = process.env.AUTHORIZED_WORKSPACE_IDS !== undefined;
+
+    let singleId: string | null = null;
+    if (hasSingleEnv) {
+      const raw = process.env.AUTHORIZED_WORKSPACE_ID!;
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      if (!trimmed || trimmed === 'undefined' || trimmed === 'null') {
+        throw new Error('Invalid AUTHORIZED_WORKSPACE_ID: must be a non-empty string');
+      }
+      singleId = trimmed;
+    }
+
+    let multiIds: string[] = [];
+    if (hasMultiEnv) {
+      const raw = process.env.AUTHORIZED_WORKSPACE_IDS!;
+      multiIds = raw
+        .split(',')
         .map((s) => s.trim())
         .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null');
-      if (ids.length > 0) return [...new Set(ids)];
+      if (multiIds.length === 0) {
+        throw new Error(
+          'Invalid AUTHORIZED_WORKSPACE_IDS: must contain at least one valid workspace ID',
+        );
+      }
+      multiIds = [...new Set(multiIds)];
     }
-    if (process.env.AUTHORIZED_WORKSPACE_ID) {
-      const single = process.env.AUTHORIZED_WORKSPACE_ID.trim();
-      if (single && single !== 'undefined' && single !== 'null') return [single];
+
+    if (singleId && multiIds.length > 0) {
+      if (!multiIds.includes(singleId)) {
+        throw new Error(
+          'Conflicting workspace configuration: AUTHORIZED_WORKSPACE_ID is not included in AUTHORIZED_WORKSPACE_IDS',
+        );
+      }
     }
+
+    if (multiIds.length > 0) {
+      return multiIds;
+    }
+
+    if (singleId) {
+      return [singleId];
+    }
+
     if (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') {
       try {
         const { prisma } = await import('./lib/prisma.js');
@@ -111,11 +164,38 @@ export class WorkerService {
     if (!trimmed || trimmed === 'undefined' || trimmed === 'null') {
       throw new Error('Workspace ID must be a non-empty string (cannot be empty or undefined)');
     }
+
+    // Defensive isolation guard: if AUTHORIZED_WORKSPACE_ID or AUTHORIZED_WORKSPACE_IDS or restrictedWorkspaces is configured, reject foreign workspaces
+    if (process.env.AUTHORIZED_WORKSPACE_ID) {
+      const authorized = process.env.AUTHORIZED_WORKSPACE_ID.trim();
+      if (authorized && authorized !== 'undefined' && authorized !== 'null' && trimmed !== authorized) {
+        this.logger.warn(
+          'Rejected registration of unauthorized workspace; worker is restricted to configured authorized workspace',
+        );
+        return;
+      }
+    }
+    if (process.env.AUTHORIZED_WORKSPACE_IDS) {
+      const authorizedList = process.env.AUTHORIZED_WORKSPACE_IDS.split(',')
+        .map((s) => s.trim())
+        .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null');
+      if (authorizedList.length > 0 && !authorizedList.includes(trimmed)) {
+        this.logger.warn(
+          'Rejected registration of unauthorized workspace; worker is restricted to configured authorized workspaces',
+        );
+        return;
+      }
+    }
+    if (this.restrictedWorkspaces && !this.restrictedWorkspaces.has(trimmed)) {
+      this.logger.warn(
+        'Rejected registration of unauthorized workspace; worker is restricted to configured authorized workspace',
+      );
+      return;
+    }
+
     if (this.registeredWorkspaces.has(trimmed)) {
       return; // Already registered (idempotency guarantee)
     }
-
-    this.registeredWorkspaces.add(trimmed);
 
     // Keep graph worker in sync
     try {
@@ -125,6 +205,7 @@ export class WorkerService {
     }
 
     if (env.NODE_ENV === 'test' && !this.forceLiveBullMQ) {
+      this.registeredWorkspaces.add(trimmed);
       return;
     }
 
@@ -139,6 +220,10 @@ export class WorkerService {
       queueNames.push(getDocumentQueueName(trimmed, 'cloud'));
       queueNames.push(getDocumentQueueName(trimmed));
     }
+
+    const createdWorkers: Array<{ qName: string; worker: Worker<ProcessDocumentJobPayload> }> = [];
+    let registrationFailed = false;
+    let failureError: any = null;
 
     for (const qName of queueNames) {
       if (this.bullWorkersByQueue.has(qName)) continue;
@@ -164,18 +249,38 @@ export class WorkerService {
           );
         });
 
-        this.bullWorkersByQueue.set(qName, w);
-        this.bullWorkers.push(w);
-        this.logger.info(
-          `BullMQ worker actively listening on queue "${qName}" (BullMQ: "${safeBullName}")`,
-        );
+        createdWorkers.push({ qName, worker: w });
       } catch (err: any) {
+        registrationFailed = true;
+        failureError = err;
         this.logger.warn(
           `Could not register worker for queue "${qName}": ${sanitizeErrorMessage(err.message)}`,
         );
+        break;
       }
     }
 
+    if (registrationFailed) {
+      for (const { qName, worker: w } of createdWorkers) {
+        try {
+          await w.pause(true);
+          await w.close(false);
+        } catch (closeErr: any) {
+          this.logger.warn(`Error closing worker during rollback for queue "${qName}": ${closeErr.message}`);
+        }
+      }
+      throw failureError || new Error(`Failed to register all required queues for workspace "${trimmed}"`);
+    }
+
+    for (const { qName, worker: w } of createdWorkers) {
+      this.bullWorkersByQueue.set(qName, w);
+      this.bullWorkers.push(w);
+      this.logger.info(
+        `BullMQ worker actively listening on queue "${qName}" (BullMQ: "${toBullQueueName(qName)}")`,
+      );
+    }
+
+    this.registeredWorkspaces.add(trimmed);
     this.bullWorker = this.bullWorkers[0] || null;
   }
 
@@ -217,8 +322,15 @@ export class WorkerService {
     this.logger.info(`Unregistered workspace "${trimmed}" queues cleanly`);
   }
 
-  private async discoverWorkspaces(): Promise<void> {
-    if (!this.isRunning) return;
+  public async discoverWorkspaces(): Promise<void> {
+    if (
+      !this.isRunning ||
+      Boolean(process.env.AUTHORIZED_WORKSPACE_ID) ||
+      Boolean(process.env.AUTHORIZED_WORKSPACE_IDS) ||
+      this.restrictedWorkspaces !== null
+    ) {
+      return;
+    }
     try {
       const { prisma } = await import('./lib/prisma.js');
       if (prisma.workspace?.findMany) {
@@ -250,10 +362,15 @@ export class WorkerService {
   public async start(options?: {
     forceLiveBullMQ?: boolean;
     workspaceIds?: string[];
+    enableDiscoveryTimer?: boolean;
   }): Promise<void> {
     if (this.isRunning) {
       this.logger.warn('Worker is already running');
       return;
+    }
+
+    if (options?.forceLiveBullMQ !== undefined) {
+      this.forceLiveBullMQ = options.forceLiveBullMQ;
     }
 
     this.isRunning = true;
@@ -262,8 +379,7 @@ export class WorkerService {
     // Prevent accidental processing of remote/production queues from local development environments
     const currentRedisUrl = process.env.REDIS_URL || env.REDIS_URL;
     const isDev = (process.env.NODE_ENV || env.NODE_ENV) === 'development';
-    const allowRemote =
-      process.env.DEV_ALLOW_REMOTE_REDIS === 'true' || env.DEV_ALLOW_REMOTE_REDIS === true;
+    const allowRemote = process.env.DEV_ALLOW_REMOTE_REDIS === 'true';
     if (isDev && !isLocalRedis(currentRedisUrl) && !allowRemote) {
       this.isRunning = false;
       const err = new Error(
@@ -273,7 +389,6 @@ export class WorkerService {
       throw err;
     }
 
-    this.forceLiveBullMQ = !!options?.forceLiveBullMQ;
     this.logger.info('🚀 MindVault background worker initialized', {
       concurrency: env.WORKER_CONCURRENCY,
       redisUrl: sanitizeRedisUrl(env.REDIS_URL),
@@ -314,7 +429,13 @@ export class WorkerService {
     }
 
     // Step 2: Start graph extraction worker runtime
-    await this.graphWorker.start(options);
+    try {
+      await this.graphWorker.start(options);
+    } catch (err: any) {
+      this.logger.warn(
+        `Graph extraction worker failed to start: ${sanitizeErrorMessage(err.message)}. Proceeding in degraded mode without graph processing.`,
+      );
+    }
 
     // Step 3: Start background periodic reconciliation and dispatch recovery services
     this.reconciliationService.start(60000);
@@ -337,12 +458,25 @@ export class WorkerService {
 
       // Resolve target workspaces
       const targetWorkspaces = await this.resolveWorkspaces(options);
+      const isRestricted = Boolean(
+        process.env.AUTHORIZED_WORKSPACE_ID ||
+        process.env.AUTHORIZED_WORKSPACE_IDS ||
+        (options?.workspaceIds && options.workspaceIds.length > 0),
+      );
+      if (isRestricted && targetWorkspaces.length > 0) {
+        this.restrictedWorkspaces = new Set(targetWorkspaces);
+      }
+
       for (const wsId of targetWorkspaces) {
         await this.registerWorkspace(wsId);
       }
 
-      // In cloud mode, periodically discover newly added workspaces at runtime
-      if ((env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') && env.NODE_ENV !== 'test') {
+      // In cloud mode, periodically discover newly added workspaces at runtime (unrestricted mode only)
+      if (
+        (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') &&
+        !isRestricted &&
+        (env.NODE_ENV !== 'test' || options?.enableDiscoveryTimer)
+      ) {
         this.discoveryIntervalTimer = setInterval(() => void this.discoverWorkspaces(), 30000);
       }
     } catch (err: any) {
@@ -363,6 +497,8 @@ export class WorkerService {
       clearInterval(this.discoveryIntervalTimer);
       this.discoveryIntervalTimer = null;
     }
+    this.restrictedWorkspaces = null;
+    this.forceLiveBullMQ = false;
 
     // 1. Pause ingestion polling immediately across all registered workers
     const allDocWorkers =
@@ -426,6 +562,18 @@ export class WorkerService {
 
   public getActiveStatus(): boolean {
     return this.isRunning;
+  }
+
+  public isGraphOperational(): boolean {
+    return typeof this.graphWorker.isOperational === 'function'
+      ? this.graphWorker.isOperational()
+      : false;
+  }
+
+  public isGraphDegraded(): boolean {
+    return typeof this.graphWorker.isDegraded === 'function'
+      ? this.graphWorker.isDegraded()
+      : false;
   }
 
   public getPipeline(): DocumentIngestionPipeline | null {

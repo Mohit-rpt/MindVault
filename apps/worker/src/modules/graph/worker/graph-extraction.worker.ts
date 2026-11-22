@@ -49,10 +49,15 @@ export class GraphExtractionWorker {
   private workers: Worker<GraphExtractionJobPayload>[] = [];
   private isRunning = false;
   private isShuttingDown = false;
+  private standbyMode = false;
+  private startPromise: Promise<void> | null = null;
+  private registeringWorkspaces: Map<string, Promise<void>> = new Map();
+  private isDiscovering = false;
   private redisClient: Redis | null = null;
   private workersByQueue: Map<string, Worker<GraphExtractionJobPayload>> = new Map();
   private registeredWorkspaces: Set<string> = new Set();
   private discoveryIntervalTimer: NodeJS.Timeout | null = null;
+  private restrictedWorkspaces: Set<string> | null = null;
   private consumerOptions: any = null;
   private workerOptions: any = null;
   private forceLiveBullMQ = false;
@@ -84,26 +89,95 @@ export class GraphExtractionWorker {
     return [...this.workers];
   }
 
+  public getRegisteredQueues(): string[] {
+    return [...this.workersByQueue.keys()];
+  }
+
+  public getWorkersByQueue(): Map<string, Worker<GraphExtractionJobPayload>> {
+    return new Map(this.workersByQueue);
+  }
+
+  public isDiscoveryTimerActive(): boolean {
+    return this.discoveryIntervalTimer !== null;
+  }
+
+  public getRestrictedWorkspaces(): string[] | null {
+    return this.restrictedWorkspaces ? [...this.restrictedWorkspaces] : null;
+  }
+
+  public getIsRunning(): boolean {
+    return this.isRunning;
+  }
+
+  public isOperational(): boolean {
+    return this.isRunning && !this.standbyMode && !this.isShuttingDown;
+  }
+
+  public isStandby(): boolean {
+    return this.standbyMode;
+  }
+
+  public isDegraded(): boolean {
+    return this.standbyMode;
+  }
+
   public async resolveWorkspaces(options?: { workspaceIds?: string[] }): Promise<string[]> {
-    if (options?.workspaceIds && options.workspaceIds.length > 0) {
-      return [
-        ...new Set(
-          options.workspaceIds
-            .map((id) => id.trim())
-            .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null'),
-        ),
-      ];
+    if (options?.workspaceIds) {
+      if (options.workspaceIds.length > 0) {
+        const filtered = options.workspaceIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null');
+        if (filtered.length === 0) {
+          throw new Error('options.workspaceIds was provided but contains no valid workspace IDs');
+        }
+        return [...new Set(filtered)];
+      }
     }
-    if (process.env.AUTHORIZED_WORKSPACE_IDS) {
-      const ids = process.env.AUTHORIZED_WORKSPACE_IDS.split(',')
+
+    const hasSingleEnv = process.env.AUTHORIZED_WORKSPACE_ID !== undefined;
+    const hasMultiEnv = process.env.AUTHORIZED_WORKSPACE_IDS !== undefined;
+
+    let singleId: string | null = null;
+    if (hasSingleEnv) {
+      const raw = process.env.AUTHORIZED_WORKSPACE_ID!;
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      if (!trimmed || trimmed === 'undefined' || trimmed === 'null') {
+        throw new Error('Invalid AUTHORIZED_WORKSPACE_ID: must be a non-empty string');
+      }
+      singleId = trimmed;
+    }
+
+    let multiIds: string[] = [];
+    if (hasMultiEnv) {
+      const raw = process.env.AUTHORIZED_WORKSPACE_IDS!;
+      multiIds = raw
+        .split(',')
         .map((s) => s.trim())
         .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null');
-      if (ids.length > 0) return [...new Set(ids)];
+      if (multiIds.length === 0) {
+        throw new Error(
+          'Invalid AUTHORIZED_WORKSPACE_IDS: must contain at least one valid workspace ID',
+        );
+      }
+      multiIds = [...new Set(multiIds)];
     }
-    if (process.env.AUTHORIZED_WORKSPACE_ID) {
-      const single = process.env.AUTHORIZED_WORKSPACE_ID.trim();
-      if (single && single !== 'undefined' && single !== 'null') return [single];
+
+    if (singleId && multiIds.length > 0) {
+      if (!multiIds.includes(singleId)) {
+        throw new Error(
+          'Conflicting workspace configuration: AUTHORIZED_WORKSPACE_ID is not included in AUTHORIZED_WORKSPACE_IDS',
+        );
+      }
     }
+
+    if (multiIds.length > 0) {
+      return multiIds;
+    }
+
+    if (singleId) {
+      return [singleId];
+    }
+
     if (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') {
       try {
         const { prisma } = await import('../../../lib/prisma.js');
@@ -126,72 +200,144 @@ export class GraphExtractionWorker {
     if (!trimmed || trimmed === 'undefined' || trimmed === 'null') {
       throw new Error('Workspace ID must be a non-empty string (cannot be empty or undefined)');
     }
+
+    // Defensive isolation guard: if AUTHORIZED_WORKSPACE_ID or AUTHORIZED_WORKSPACE_IDS or restrictedWorkspaces is configured, reject foreign workspaces
+    if (process.env.AUTHORIZED_WORKSPACE_ID) {
+      const authorized = process.env.AUTHORIZED_WORKSPACE_ID.trim();
+      if (authorized && authorized !== 'undefined' && authorized !== 'null' && trimmed !== authorized) {
+        this.logger.warn(
+          'Rejected registration of unauthorized workspace; graph worker is restricted to configured authorized workspace',
+        );
+        return;
+      }
+    }
+    if (process.env.AUTHORIZED_WORKSPACE_IDS) {
+      const authorizedList = process.env.AUTHORIZED_WORKSPACE_IDS.split(',')
+        .map((s) => s.trim())
+        .filter((id) => Boolean(id) && id !== 'undefined' && id !== 'null');
+      if (authorizedList.length > 0 && !authorizedList.includes(trimmed)) {
+        this.logger.warn(
+          'Rejected registration of unauthorized workspace; graph worker is restricted to configured authorized workspaces',
+        );
+        return;
+      }
+    }
+    if (this.restrictedWorkspaces && !this.restrictedWorkspaces.has(trimmed)) {
+      this.logger.warn(
+        'Rejected registration of unauthorized workspace; graph worker is restricted to configured authorized workspace',
+      );
+      return;
+    }
+
     if (this.registeredWorkspaces.has(trimmed)) {
       return; // Already registered (idempotency guarantee)
     }
 
-    this.registeredWorkspaces.add(trimmed);
-
-    if (env.NODE_ENV === 'test' && !this.forceLiveBullMQ) {
-      return;
+    // Single-flight mutex for concurrent registration of the same workspace
+    const inFlight = this.registeringWorkspaces.get(trimmed);
+    if (inFlight) {
+      return await inFlight;
     }
 
-    const workerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
-    const queueNames: string[] = [];
-    if (workerType === 'local') {
-      queueNames.push(getGraphQueueName(trimmed, 'local'));
-    } else if (workerType === 'cloud') {
-      queueNames.push(getGraphQueueName(trimmed, 'cloud'));
-    } else {
-      queueNames.push(getGraphQueueName(trimmed, 'local'));
-      queueNames.push(getGraphQueueName(trimmed, 'cloud'));
-      queueNames.push(getGraphQueueName(trimmed));
-    }
+    const registrationPromise = (async () => {
+      if (env.NODE_ENV === 'test' && !this.forceLiveBullMQ) {
+        this.registeredWorkspaces.add(trimmed);
+        return;
+      }
 
-    const processor = async (job: Job<GraphExtractionJobPayload>, token?: string) => {
-      await this.processJob(job, token);
-    };
+      const workerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
+      const queueNames: string[] = [];
+      if (workerType === 'local') {
+        queueNames.push(getGraphQueueName(trimmed, 'local'));
+      } else if (workerType === 'cloud') {
+        queueNames.push(getGraphQueueName(trimmed, 'cloud'));
+      } else {
+        queueNames.push(getGraphQueueName(trimmed, 'local'));
+        queueNames.push(getGraphQueueName(trimmed, 'cloud'));
+        queueNames.push(getGraphQueueName(trimmed));
+      }
 
-    for (const qName of queueNames) {
-      if (this.workersByQueue.has(qName)) continue;
-      const safeBullName = toBullQueueName(qName);
-      try {
-        const w = new Worker<GraphExtractionJobPayload>(
-          safeBullName,
-          processor,
-          this.workerOptions,
-        );
-        w.on('completed', (job: Job) => {
-          this.logger.info(`Job ${job.id} completed successfully on queue "${qName}"`);
-        });
-        w.on('failed', (job: Job | undefined, err: Error) => {
-          if (err instanceof WaitingError || err.name === 'WaitingError') {
-            this.logger.info(`Job ${job?.id} cleanly deferred to wait queue`);
-            return;
-          }
-          this.logger.error(
-            `Job ${job?.id} failed on queue "${qName}": ${sanitizeErrorMessage(err.message)}`,
+      const processor = async (job: Job<GraphExtractionJobPayload>, token?: string) => {
+        await this.processJob(job, token);
+      };
+
+      const createdWorkers: Array<{ qName: string; worker: Worker<GraphExtractionJobPayload> }> = [];
+      let registrationFailed = false;
+      let failureError: any = null;
+
+      for (const qName of queueNames) {
+        if (this.workersByQueue.has(qName)) continue;
+        const safeBullName = toBullQueueName(qName);
+        try {
+          const w = new Worker<GraphExtractionJobPayload>(
+            safeBullName,
+            processor,
+            this.workerOptions,
           );
-        });
-        w.on('error', (err: Error) => {
+          w.on('completed', (job: Job) => {
+            this.logger.info(`Job ${job.id} completed successfully on queue "${qName}"`);
+          });
+          w.on('failed', (job: Job | undefined, err: Error) => {
+            if (err instanceof WaitingError || err.name === 'WaitingError') {
+              this.logger.info(`Job ${job?.id} cleanly deferred to wait queue`);
+              return;
+            }
+            this.logger.error(
+              `Job ${job?.id} failed on queue "${qName}": ${sanitizeErrorMessage(err.message)}`,
+            );
+          });
+          w.on('error', (err: Error) => {
+            this.logger.warn(
+              `BullMQ graph worker connection error on queue "${qName}": ${sanitizeErrorMessage(err.message)}`,
+            );
+          });
+
+          createdWorkers.push({ qName, worker: w });
+        } catch (err: any) {
+          registrationFailed = true;
+          failureError = err;
           this.logger.warn(
-            `BullMQ graph worker connection error on queue "${qName}": ${sanitizeErrorMessage(err.message)}`,
+            `Could not register graph worker for queue "${qName}": ${sanitizeErrorMessage(err.message)}`,
           );
-        });
+          break; // Stop on first failure to enforce atomicity across required queues
+        }
+      }
 
+      if (registrationFailed) {
+        // Rollback: Clean up workers created during this failed attempt for this workspace
+        for (const { qName, worker: w } of createdWorkers) {
+          try {
+            await w.pause(true);
+            await w.close(false);
+          } catch (closeErr: any) {
+            this.logger.warn(
+              `Error closing worker during rollback for queue "${qName}": ${closeErr.message}`,
+            );
+          }
+        }
+        // Do NOT add trimmed to this.registeredWorkspaces!
+        throw failureError || new Error(`Failed to register all required queues for workspace "${trimmed}"`);
+      }
+
+      // Success: commit created workers to state
+      for (const { qName, worker: w } of createdWorkers) {
         this.workersByQueue.set(qName, w);
         this.workers.push(w);
         this.logger.info(
-          `GraphExtractionWorker actively listening on queue "${qName}" (BullMQ: "${safeBullName}")`,
-        );
-      } catch (err: any) {
-        this.logger.warn(
-          `Could not register graph worker for queue "${qName}": ${sanitizeErrorMessage(err.message)}`,
+          `GraphExtractionWorker actively listening on queue "${qName}" (BullMQ: "${toBullQueueName(qName)}")`,
         );
       }
-    }
 
-    this.worker = this.workers[0] || null;
+      this.registeredWorkspaces.add(trimmed);
+      this.worker = this.workers[0] || null;
+    })();
+
+    this.registeringWorkspaces.set(trimmed, registrationPromise);
+    try {
+      await registrationPromise;
+    } finally {
+      this.registeringWorkspaces.delete(trimmed);
+    }
   }
 
   public async unregisterWorkspace(workspaceId: string): Promise<void> {
@@ -225,59 +371,153 @@ export class GraphExtractionWorker {
     this.logger.info(`Unregistered graph workspace "${trimmed}" queues cleanly`);
   }
 
-  private async discoverWorkspaces(): Promise<void> {
-    if (!this.isRunning || this.isShuttingDown) return;
+  public async discoverWorkspaces(): Promise<void> {
+    if (
+      !this.isRunning ||
+      this.isShuttingDown ||
+      Boolean(process.env.AUTHORIZED_WORKSPACE_ID) ||
+      Boolean(process.env.AUTHORIZED_WORKSPACE_IDS) ||
+      this.restrictedWorkspaces !== null
+    ) {
+      return;
+    }
+    if (this.isDiscovering) return;
+    this.isDiscovering = true;
     try {
       const { prisma } = await import('../../../lib/prisma.js');
       if (prisma.workspace?.findMany) {
         const workspaces = await prisma.workspace.findMany({ select: { id: true } });
         for (const w of workspaces) {
           if (!this.registeredWorkspaces.has(w.id)) {
-            await this.registerWorkspace(w.id);
+            try {
+              await this.registerWorkspace(w.id);
+            } catch {
+              // Failed workspace registration will remain eligible for next discovery interval
+            }
           }
         }
       }
     } catch {
       // Non-blocking discovery
+    } finally {
+      this.isDiscovering = false;
     }
   }
 
   public async start(options?: {
     forceLiveBullMQ?: boolean;
     workspaceIds?: string[];
+    enableDiscoveryTimer?: boolean;
   }): Promise<void> {
-    if (this.isRunning) return;
-    this.isRunning = true;
-    this.isShuttingDown = false;
-    this.forceLiveBullMQ = !!options?.forceLiveBullMQ;
+    if (this.isOperational()) return;
+    if (this.startPromise) return this.startPromise;
 
-    try {
-      const redisUrl = process.env.REDIS_URL || env.REDIS_URL;
-      if (!this.redisClient) {
-        const leaseOptions = parseRedisUrl(redisUrl, 'lease');
-        this.redisClient = new Redis(leaseOptions as any);
+    this.startPromise = (async () => {
+      this.isShuttingDown = false;
+      this.forceLiveBullMQ = !!options?.forceLiveBullMQ;
+
+      try {
+        const targetWorkspaces = await this.resolveWorkspaces(options);
+        const isRestricted = Boolean(
+          process.env.AUTHORIZED_WORKSPACE_ID ||
+          process.env.AUTHORIZED_WORKSPACE_IDS ||
+          (options?.workspaceIds && options.workspaceIds.length > 0),
+        );
+        if (isRestricted && targetWorkspaces.length > 0) {
+          this.restrictedWorkspaces = new Set(targetWorkspaces);
+        }
+
+        const redisUrl = process.env.REDIS_URL || env.REDIS_URL;
+        if (!this.redisClient) {
+          const leaseOptions = parseRedisUrl(redisUrl, 'lease');
+          this.redisClient = new Redis(leaseOptions as any);
+        }
+
+        const consumerOptions = parseRedisUrl(redisUrl, 'consumer');
+        this.consumerOptions = consumerOptions;
+        this.workerOptions = {
+          concurrency: env.WORKER_CONCURRENCY,
+          connection: consumerOptions as any,
+        };
+
+        for (const wsId of targetWorkspaces) {
+          try {
+            await this.registerWorkspace(wsId);
+          } catch (regErr: any) {
+            this.logger.warn(
+              `Initial registration for workspace "${wsId}" failed: ${sanitizeErrorMessage(regErr.message)}. Will be retried on discovery.`,
+            );
+          }
+        }
+
+        if (
+          (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') &&
+          !isRestricted &&
+          (env.NODE_ENV !== 'test' || options?.enableDiscoveryTimer)
+        ) {
+          if (!this.discoveryIntervalTimer) {
+            this.discoveryIntervalTimer = setInterval(() => void this.discoverWorkspaces(), 30000);
+          }
+        }
+
+        if (
+          targetWorkspaces.length > 0 &&
+          this.registeredWorkspaces.size === 0 &&
+          (env.NODE_ENV !== 'test' || this.forceLiveBullMQ)
+        ) {
+          this.isRunning = true;
+          this.standbyMode = true;
+          this.logger.warn(
+            'All target workspace registrations failed; GraphExtractionWorker running in standby.',
+          );
+        } else {
+          this.isRunning = true;
+          this.standbyMode = false;
+        }
+      } catch (err: any) {
+        const isRedisError =
+          err?.message?.includes('Redis') ||
+          err?.message?.includes('redis') ||
+          err?.code === 'ECONNREFUSED' ||
+          err?.name === 'RedisError';
+
+        if (isRedisError) {
+          this.logger.warn(
+            `Could not connect GraphExtractionWorker to Redis: ${sanitizeErrorMessage(err.message)}. Running in standby.`,
+          );
+          if (this.redisClient) {
+            try {
+              await this.redisClient.quit();
+            } catch {
+              this.redisClient.disconnect();
+            }
+            this.redisClient = null;
+          }
+          this.isRunning = true;
+          this.standbyMode = true;
+        } else {
+          // Fatal startup failure (e.g. invalid workspace options, DB error)
+          if (this.redisClient) {
+            try {
+              await this.redisClient.quit();
+            } catch {
+              this.redisClient.disconnect();
+            }
+            this.redisClient = null;
+          }
+          this.isRunning = false;
+          this.standbyMode = false;
+          this.logger.error(
+            `GraphExtractionWorker startup failed: ${sanitizeErrorMessage(err.message)}`,
+          );
+          throw err;
+        }
+      } finally {
+        this.startPromise = null;
       }
+    })();
 
-      const consumerOptions = parseRedisUrl(redisUrl, 'consumer');
-      this.consumerOptions = consumerOptions;
-      this.workerOptions = {
-        concurrency: env.WORKER_CONCURRENCY,
-        connection: consumerOptions as any,
-      };
-
-      const targetWorkspaces = await this.resolveWorkspaces(options);
-      for (const wsId of targetWorkspaces) {
-        await this.registerWorkspace(wsId);
-      }
-
-      if ((env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') && env.NODE_ENV !== 'test') {
-        this.discoveryIntervalTimer = setInterval(() => void this.discoverWorkspaces(), 30000);
-      }
-    } catch (err: any) {
-      this.logger.warn(
-        `Could not connect GraphExtractionWorker to Redis: ${sanitizeErrorMessage(err.message)}. Running in standby.`,
-      );
-    }
+    return this.startPromise;
   }
 
   /**
@@ -287,7 +527,9 @@ export class GraphExtractionWorker {
    * 3. Close BullMQ worker.
    */
   public async stop(): Promise<void> {
-    if (!this.isRunning) return;
+    if (!this.isRunning && !this.redisClient && this.workers.length === 0 && !this.discoveryIntervalTimer && !this.standbyMode) {
+      return;
+    }
     this.logger.info('🛑 Stopping GraphExtractionWorker, initiating cooperative deferral...');
     this.isShuttingDown = true;
 
@@ -328,6 +570,7 @@ export class GraphExtractionWorker {
       this.workers = [];
       this.workersByQueue.clear();
       this.registeredWorkspaces.clear();
+      this.restrictedWorkspaces = null;
       this.worker = null;
     }
 
@@ -341,6 +584,9 @@ export class GraphExtractionWorker {
     }
 
     this.isRunning = false;
+    this.standbyMode = false;
+    this.startPromise = null;
+    this.registeringWorkspaces.clear();
     this.logger.info('✅ GraphExtractionWorker stopped cleanly');
   }
 
@@ -451,20 +697,25 @@ export class GraphExtractionWorker {
       this.logger.warn(
         `Graph job for workspace ${workspaceId} was received by worker authorized only for ${authorizedWorkspaceId}. Re-routing safely to '${targetQueueName}'.`,
       );
+      if (options?.rerouteQueueOverride) {
+        await options.rerouteQueueOverride.add(job.name, job.data, {
+          jobId: job.id,
+          ...GRAPH_QUEUE_DEFAULT_JOB_OPTIONS,
+        });
+        return { status: 'rerouted', targetWorkspaceId: workspaceId };
+      }
+      if (process.env.NODE_ENV === 'test' && !(options as any)?.forceReroute) {
+        return { status: 'rerouted', targetWorkspaceId: workspaceId };
+      }
       try {
-        let targetQ = options?.rerouteQueueOverride;
-        if (!targetQ) {
-          const { Queue } = await import('bullmq');
-          const conn = parseRedisUrl(env.REDIS_URL, 'producer');
-          targetQ = new Queue(toBullQueueName(targetQueueName), { connection: conn as any });
-        }
+        const { Queue } = await import('bullmq');
+        const conn = parseRedisUrl(env.REDIS_URL, 'producer');
+        const targetQ = new Queue(toBullQueueName(targetQueueName), { connection: conn as any });
         await targetQ.add(job.name, job.data, {
           jobId: job.id,
           ...GRAPH_QUEUE_DEFAULT_JOB_OPTIONS,
         });
-        if (!options?.rerouteQueueOverride) {
-          await targetQ.close();
-        }
+        await targetQ.close();
         return { status: 'rerouted', targetWorkspaceId: workspaceId };
       } catch (err: any) {
         this.logger.error(`Failed to reroute foreign graph job: ${err.message}`);
@@ -715,7 +966,7 @@ export class GraphExtractionWorker {
       redisClient: redis,
       prisma,
       intervalMs: 15000,
-      leaseTtlSeconds: 60,
+      leaseTtlSeconds: 120,
       onFenced: () => {
         isFenced = true;
         this.logger.warn(
@@ -779,25 +1030,31 @@ export class GraphExtractionWorker {
         const chunk = document.chunks[i];
 
         try {
-          const result = await this.service.extractFromChunk(
-            workspaceId,
-            documentId,
-            chunk.id,
-            chunk.content,
-            {
-              documentTitle: document.originalName,
-              sectionHeading: (chunk.metadata as any)?.heading || undefined,
-              pageNumber: chunk.pageStart || undefined,
-              abortSignal: chunkAbortController.signal,
-              extractionRunId,
-              workerToken,
-              expectedLeaseGeneration: currentGeneration,
-              chunkIndex: i,
-              totalChunks,
-              chunkManifestHash: currentManifestHash,
-              previousCheckpoint: activeCheckpoint,
-            },
-          );
+          await heartbeatManager.beginPersistenceCoordination();
+          let result: any;
+          try {
+            result = await this.service.extractFromChunk(
+              workspaceId,
+              documentId,
+              chunk.id,
+              chunk.content,
+              {
+                documentTitle: document.originalName,
+                sectionHeading: (chunk.metadata as any)?.heading || undefined,
+                pageNumber: chunk.pageStart || undefined,
+                abortSignal: chunkAbortController.signal,
+                extractionRunId,
+                workerToken,
+                expectedLeaseGeneration: currentGeneration,
+                chunkIndex: i,
+                totalChunks,
+                chunkManifestHash: currentManifestHash,
+                previousCheckpoint: activeCheckpoint,
+              },
+            );
+          } finally {
+            heartbeatManager.endPersistenceCoordination();
+          }
 
           lastCompletedIndex = i;
           succeededChunksCount++;
