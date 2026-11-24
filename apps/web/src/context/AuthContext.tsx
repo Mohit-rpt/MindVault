@@ -146,6 +146,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAccessToken(null);
       setWorkspaces([]);
       setActiveWorkspaceState(null);
+      if (typeof window !== 'undefined') {
+        window.history.pushState(null, '', '/login');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }
     }
   };
 

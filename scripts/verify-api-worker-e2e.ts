@@ -66,6 +66,7 @@ async function runE2EVerification() {
     'MindVault is an AI-powered personal knowledge operating system that connects thoughts, documents, and memories into an intelligent semantic knowledge graph.';
   const testChecksum = crypto.createHash('sha256').update(testText).digest('hex');
 
+  const originalAuthorizedWorkspaceId = process.env.AUTHORIZED_WORKSPACE_ID;
   let workspaceId: string | null = null;
   let userId: string | null = null;
   let producerQueue: BullMQDocumentQueue | null = null;
@@ -93,6 +94,7 @@ async function runE2EVerification() {
       },
     });
     workspaceId = ws.id;
+    process.env.AUTHORIZED_WORKSPACE_ID = ws.id;
 
     await prisma.workspaceMember.create({
       data: {
@@ -135,7 +137,7 @@ async function runE2EVerification() {
     // -------------------------------------------------------------------------
     console.log('\n[Phase 2/6] Enqueueing job through API BullMQ producer...');
     producerQueue = new BullMQDocumentQueue(true); // forceRealQueue = true
-    const bullQueue = producerQueue.getQueue(ws.id);
+    const bullQueue = producerQueue.getQueue(ws.id, 'cloud');
 
     if (!bullQueue) {
       throw new Error('API BullMQ queue producer failed to connect to Upstash Redis');
@@ -148,6 +150,7 @@ async function runE2EVerification() {
       storageKey: testStorageKey,
       mimeType: 'text/plain',
       originalName: 'test-knowledge.txt',
+      capability: 'cloud',
     });
 
     // Verify job in Upstash BullMQ queue
@@ -344,6 +347,12 @@ async function runE2EVerification() {
       } catch (e: any) {
         console.warn('  Error cleaning up user:', e.message);
       }
+    }
+
+    if (originalAuthorizedWorkspaceId !== undefined) {
+      process.env.AUTHORIZED_WORKSPACE_ID = originalAuthorizedWorkspaceId;
+    } else {
+      delete process.env.AUTHORIZED_WORKSPACE_ID;
     }
 
     await prisma.$disconnect();

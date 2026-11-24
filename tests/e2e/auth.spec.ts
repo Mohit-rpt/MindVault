@@ -4,7 +4,7 @@ import { setupMockApi, DEFAULT_USER } from './fixtures/mock-api';
 test.describe('Flow 1: Authentication & Session Lifecycle', () => {
   test('should display login screen when unauthenticated', async ({ page }) => {
     await setupMockApi(page, { authenticated: false });
-    await page.goto('/');
+    await page.goto('/login');
 
     await expect(page.getByRole('heading', { name: /Sign in to MindVault/i })).toBeVisible();
     await expect(page.getByPlaceholder('you@example.com')).toBeVisible();
@@ -14,7 +14,7 @@ test.describe('Flow 1: Authentication & Session Lifecycle', () => {
 
   test('should display error message on invalid credentials', async ({ page }) => {
     await setupMockApi(page, { authenticated: false });
-    await page.goto('/');
+    await page.goto('/login');
 
     await page.getByPlaceholder('you@example.com').fill('wrong@mindvault.local');
     await page.getByPlaceholder('••••••••').fill('BadPassword123!');
@@ -25,7 +25,7 @@ test.describe('Flow 1: Authentication & Session Lifecycle', () => {
 
   test('should successfully log in and display active workspace and user info', async ({ page }) => {
     await setupMockApi(page, { authenticated: false });
-    await page.goto('/');
+    await page.goto('/login');
 
     await page.getByPlaceholder('you@example.com').fill(DEFAULT_USER.email);
     await page.getByPlaceholder('••••••••').fill('CorrectPassword123!');

@@ -15,6 +15,8 @@ Every synthesized answer is deterministically validated against retrieved source
 ┌─────────────────────────────────────────────────────────────────────────────────────────┐
 │                                   CORE CAPABILITIES                                     │
 ├───────────────────────┬─────────────────────────────────────────────────────────────────┤
+│ Public Showcase & Web │ Modern landing page & zero-auth interactive showcase at /       │
+│ Editorial Design      │ Warm Cream (#F7F5F0) & Dark Graphite (#171816) theme system     │
 │ Multi-Format Pipeline │ Ingests PDF, DOCX, TXT, MD asynchronously via BullMQ workers    │
 │ Hybrid Ranking & RRF  │ 3-way Reciprocal Rank Fusion: pgvector (768d) + FTS + Graph     │
 │ Relational GraphRAG   │ Recursive SQL traversal across entities, relations & evidence   │
@@ -22,14 +24,30 @@ Every synthesized answer is deterministically validated against retrieved source
 │ Bounded Chat Memory   │ Dual-tier memory (sliding turn window + rolling summaries)       │
 │ Native Gemini AI      │ Cloud Google Gemini (Flash generation + 768d Matryoshka embed)   │
 │ Tenant Isolation      │ Cryptographic workspace scoping enforced at the SQL query level │
-│ Tested & Verified     │ 921 tests passing across 77 test files (100% pass rate)         │
+│ Tested & Verified     │ 929 tests passing across 78 test files (100% pass rate)         │
 └───────────────────────┴─────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 2. Key Features
+## 2. What's New in Stage 3
 
+Stage 3 transformed MindVault from an engineering-grade backend and dashboard into a portfolio-ready, release-grade product:
+
+- **Public Landing Page (`/`):** A polished, minimalist front door welcoming visitors with interactive feature highlights, live architecture callouts, and direct entry into the showcase or authenticated application.
+- **Interactive Product Showcase (`ProductShowcase`):** An in-browser, zero-credential interactive preview demonstrating the real product capabilities:
+  - **Showcase Chat:** Live streaming question answering with bracketed citation chips (`[S1]`, `[S2]`) and grounding status badges.
+  - **Showcase Sources:** Verbatim retrieved text chunk inspector displaying similarity scores, heading paths, and token counts.
+  - **Showcase Graph:** Interactive HTML5 canvas rendering knowledge graph entity nodes, relation edges, and verbatim text evidence.
+- **Warm Cream & Dark Graphite Theme System:** A sophisticated design system featuring an ambient warm cream palette (`#F7F5F0`) paired with dark graphite (`#171816`), subtle borders, refined typography, and an instantaneous theme switcher.
+- **Production Build Optimization:** Eliminated Vite bundle size warnings via Rollup manual chunking (isolating `lucide-react` into a dedicated vendor chunk), bringing all JavaScript assets under 500 kB (app chunk: 437 kB, vendor chunk: 358 kB).
+- **Repository Hygiene & Historical Archiving:** 109 historical development and audit reports relocated into a structured archive (`docs/archive/`) with zero file deletions and 100% Git lineage preservation, creating a clean root directory for open-source presentation.
+
+---
+
+## 3. Key Features
+
+- **Public Marketing & Interactive Demo:** Experience grounded retrieval and graph visualization immediately at `/` without setting up external API keys or creating an account.
 - **Asynchronous Ingestion Pipeline:** Offloads heavy document parsing and embedding generation to background BullMQ workers with advisory locking, idempotency guarantees, and monotonic worker fencing.
 - **Three-Way Hybrid Search ($k=60$):** Combines 768-dimensional dense vector embeddings (`pgvector` cosine distance) and PostgreSQL full-text search (`tsvector` with `ts_rank_cd`), augmented with entity neighborhood context.
 - **GraphRAG Traversal Engine:** Extracts domain entities (technologies, concepts) and directed relationships with verbatim supporting text snippets. Resolves multi-hop dependencies across document boundaries with cycle detection and a 2500ms safety timeout.
@@ -40,17 +58,19 @@ Every synthesized answer is deterministically validated against retrieved source
 
 ---
 
-## 3. Architecture Overview
+## 4. Architecture Overview
 
-MindVault follows a clean, decoupled monorepo architecture separating the user interface, API gateway, background workers, and persistent data engines.
+MindVault follows a clean monorepo architecture separating the user interface, API gateway, background workers, and persistent data engines.
 
 ```mermaid
 flowchart TD
-    subgraph Client ["Client Layer"]
-        Web["Web Frontend (React 18 + Vite)"]
+    subgraph Client ["Client Layer (apps/web)"]
+        Landing["Public Landing Page & Showcase (/)"]
+        AuthApp["Authenticated Workspace App (/chat, /documents, /search, /graph)"]
+        ThemeContext["Warm Cream / Dark Graphite Theme Engine"]
     end
 
-    subgraph API ["API Gateway Layer (Express / Port 4000)"]
+    subgraph API ["API Gateway Layer (apps/api - Port 4000)"]
         AuthMid["Auth & RBAC Middleware"]
         DocRoutes["Document Routes"]
         RetRoutes["Retrieval Routes"]
@@ -59,30 +79,32 @@ flowchart TD
         GraphRoutes["Knowledge Graph Routes"]
     end
 
-    subgraph Core ["Intelligence & Orchestration"]
+    subgraph Core ["Intelligence & Orchestration (packages/shared)"]
         RRF["3-Way Hybrid Fusion (RRF k=60)"]
         GraphRAG["GraphRAG Traversal Engine"]
         ContextAssm["Context Assembler (75/25 Budget)"]
         CitationVal["Bracketed Citation Validator"]
     end
 
-    subgraph WorkerLayer ["Async Background Worker (BullMQ)"]
+    subgraph WorkerLayer ["Async Background Worker (apps/worker)"]
         IngestWorker["Ingestion Pipeline (PDF/DOCX/TXT/MD)"]
         GraphWorker["Graph Extraction Worker (Advisory Locks)"]
         Reconcile["Graph Reconciliation Service"]
     end
 
     subgraph Storage ["Infrastructure & Persistence"]
-        Postgres[("PostgreSQL 16 + pgvector")]
-        RedisDB[("Redis 7 (Queues & Session Cache)")]
+        Postgres[("PostgreSQL 16 + pgvector (Port 5433)")]
+        RedisDB[("Redis 7 Queues & Cache (Port 6379)")]
         DiskStorage[("Physical File Storage")]
     end
 
     subgraph Providers ["AI Provider Adapters"]
-        GeminiCloud["Google Gemini (gemini-3.5-flash / gemini-embedding-2)"]
+        GeminiCloud["Google Gemini API (gemini-2.5-flash / gemini-embedding-2)"]
+        MockProvider["Deterministic Mock Provider (Offline / Tests)"]
     end
 
-    Web --> AuthMid
+    Landing --> AuthApp
+    AuthApp --> AuthMid
     AuthMid --> DocRoutes & RetRoutes & RAGRoutes & ConvRoutes & GraphRoutes
     DocRoutes --> RedisDB
     DocRoutes --> DiskStorage
@@ -93,42 +115,54 @@ flowchart TD
     RRF & GraphRAG --> ContextAssm
     ContextAssm --> Providers
     Providers --> CitationVal
-    CitationVal --> Web
+    CitationVal --> AuthApp
     RRF --> Postgres
     GraphRAG --> Postgres
 ```
 
 ### Communication Flow
 
-1. **Document Ingestion:** The client uploads a document to `/api/documents/upload`. The API verifies magic bytes, computes a SHA-256 checksum, saves the file to disk storage, creates a database record, and dispatches a job to BullMQ. The worker extracts text, chunks content with heading awareness, generates embeddings, extracts graph entities, and commits all assets to PostgreSQL.
-2. **Retrieval & RAG:** When a user queries `/api/rag/stream` or `/api/conversations/:id/messages/stream`, `QueryContextService` resolves conversational references, executes parallel vector and keyword queries, traverses the knowledge graph, and fuses candidate chunks using Reciprocal Rank Fusion ($k=60$).
-3. **Synthesis & Grounding:** `ContextAssembler` allocates tokens (75% narrative floor, 25% graph ceiling), packages the context within strict delimiters (`=== BEGIN UNTRUSTED RETRIEVED CONTEXT ===`), and streams tokens to the client via Server-Sent Events (SSE). The citation validator checks citations before finalizing the stream.
+1. **Public Showcase:** Visitors navigate to `/` where `ProductShowcase.tsx` serves realistic interactive data directly from client memory without requiring active database connections or API keys.
+2. **Document Ingestion:** Authenticated clients upload documents to `/api/documents/upload`. The API verifies magic bytes, computes a SHA-256 checksum, saves the file to disk storage, creates a database record, and dispatches a job to BullMQ. The worker extracts text, chunks content with heading awareness, generates 768d embeddings, extracts graph entities, and commits assets to PostgreSQL.
+3. **Retrieval & RAG:** When querying `/api/rag/stream` or `/api/conversations/:id/messages/stream`, `QueryContextService` resolves conversational references, executes parallel vector and keyword queries, traverses the knowledge graph, and fuses candidate chunks using Reciprocal Rank Fusion ($k=60$).
+4. **Synthesis & Grounding:** `ContextAssembler` allocates tokens (75% narrative floor, 25% graph ceiling), packages context within strict delimiters (`=== BEGIN UNTRUSTED RETRIEVED CONTEXT ===`), and streams tokens to the client via Server-Sent Events (SSE). The citation validator checks citations before finalizing the stream.
 
 ---
 
-## 4. Technology Stack
+## 5. Technology Stack
 
 | Layer                        | Technologies                                                 | Purpose                                                               |
 | :--------------------------- | :----------------------------------------------------------- | :-------------------------------------------------------------------- |
 | **Frontend Web**             | React 18, TypeScript, Vite, Tailwind CSS, Lucide Icons       | Responsive dashboard with Warm Cream and Dark Graphite themes         |
+| **Frontend Optimization**   | Rollup Code-Splitting, Manual Chunking (`lucide-react`)      | Optimized bundles $< 500\text{ kB}$ with zero build chunk warnings    |
 | **Backend API Gateway**      | Node.js, Express, TypeScript (Strict Mode), Zod              | Validated REST and SSE streaming endpoints                            |
 | **Background Worker**        | Node.js, TypeScript, BullMQ 6.6, ioredis 6.0                 | Reliable asynchronous ingestion, graph extraction, and reconciliation |
 | **Database & Vector Engine** | PostgreSQL 16, pgvector extension (`v0.8.7`), Prisma 6.2     | Relational schema, 768d dense vector HNSW cosine index, FTS GIN index |
 | **Cache & Task Queues**      | Redis 7 (Alpine)                                             | Session storage, rate limiting, and BullMQ task queues                |
-| **Primary AI Provider**      | Google Gemini SDK (`@google/genai`)                          | `gemini-3.5-flash` generation, `gemini-embedding-2` (768d Matryoshka) |
+| **Primary AI Provider**      | Google Gemini SDK (`@google/genai`)                          | `gemini-2.5-flash` generation, `gemini-embedding-2` (768d Matryoshka) |
 | **Document Extractors**      | `pdf-parse` v2, `mammoth` (DOCX), native text/markdown       | Multi-format text and structure extraction                            |
 | **Authentication & Crypto**  | Argon2id (`argon2` v0.41), HMAC-SHA256 JWT, HttpOnly Cookies | Zero-trust session management and token rotation                      |
 | **Monorepo & Tooling**       | pnpm Workspaces, Vitest, ESLint, Prettier, Docker Compose    | Code quality, typecheck, linting, and containerization                |
 
 ---
 
-## 5. Repository Structure
+## 6. Repository Structure
 
 ```
 mindvault/
 ├── apps/
 │   ├── web/                     # React 18 + TypeScript + Vite frontend application
-│   ├── api/                     # Express + TypeScript core API gateway
+│   │   └── src/
+│   │       ├── components/
+│   │       │   ├── landing/     # Public Landing Page & Interactive Showcase components
+│   │       │   ├── auth/        # Login and registration forms
+│   │       │   ├── chat/        # Conversational RAG assistant interface
+│   │       │   ├── documents/   # Document library and upload drawers
+│   │       │   ├── graph/       # HTML5 Canvas knowledge graph explorer
+│   │       │   └── search/      # Deep Vault hybrid search view
+│   │       ├── contexts/        # ThemeContext (Warm Cream / Dark Graphite) & AuthContext
+│   │       └── App.tsx          # Native client-side routing & view switcher
+│   ├── api/                     # Express + TypeScript core API gateway (Port 4000)
 │   └── worker/                  # BullMQ background job processing service
 ├── packages/
 │   ├── shared/                  # Common TypeScript interfaces, DTOs, and schemas
@@ -145,12 +179,16 @@ mindvault/
 │   ├── corpus/                  # Authoritative evaluation technical corpus (MV-DOC-*.md)
 │   └── harness/                 # Benchmark harnesses and quantitative test runners
 ├── scripts/
-│   └── verify-demo-environment.ts # Zero-dependency preflight service readiness CLI
-├── tests/                       # Monorepo unit and integration test suites
-├── docs/
-│   ├── DEMO_WALKTHROUGH.md      # 10–15 minute presenter script & troubleshooting
-│   ├── ARCHITECTURE_DECISIONS.md # Architectural Decision Records (ADRs)
-│   └── DEVELOPMENT.md           # Developer onboarding guide
+│   ├── verify-demo-environment.ts # Zero-dependency preflight service readiness CLI
+│   └── start-local-worker.ps1   # Local background worker orchestrator
+├── tests/                       # Monorepo unit, integration, and showcase test suites
+├── docs/                        # Active architectural guides, deployment docs, and ADRs
+│   ├── archive/                 # 109 historical audit, milestone, and planning reports
+│   │   ├── audits/              # Architectural, security, and verification audits
+│   │   ├── milestones/          # Milestone execution, completion, and commit reports
+│   │   └── legacy-plans/        # Historical engineering blueprints and migration plans
+│   ├── s2-2/                    # Stage 2.2 Live Gemini verification reports
+│   └── s3/                      # Stage 3 Release readiness and polish deliverables
 ├── docker-compose.yml           # PostgreSQL (pgvector) and Redis container definitions
 ├── .env.example                 # Environment configuration template
 ├── package.json                 # Monorepo root workspace configuration
@@ -159,7 +197,7 @@ mindvault/
 
 ---
 
-## 6. Quick Start & Demonstration Setup
+## 7. Quick Start & Demonstration Setup
 
 Follow this sequence to set up MindVault in your local environment.
 
@@ -188,10 +226,10 @@ cp .env.example .env
 Copy-Item .env.example .env
 ```
 
-_Note on Database Ports:_ `docker-compose.yml` maps PostgreSQL to port `5432` (or port `5433` if 5432 is in use). Ensure `DATABASE_URL` in `.env` matches your mapped port:
+_Database Connection:_ In local development, Docker maps PostgreSQL to port `5433` (preventing conflicts with system PostgreSQL on 5432). Configure `DATABASE_URL` in `.env`:
 
 ```ini
-DATABASE_URL=postgresql://mindvault:mindvault_dev_password@localhost:5432/mindvault?schema=public
+DATABASE_URL="postgresql://mindvault:mindvault_dev_password@localhost:5433/mindvault?schema=public"
 ```
 
 ### Step 3: Start Infrastructure Containers
@@ -200,7 +238,7 @@ DATABASE_URL=postgresql://mindvault:mindvault_dev_password@localhost:5432/mindva
 pnpm docker:up
 ```
 
-_Expected output:_ Containers `mindvault-postgres` and `mindvault-redis` are healthy.
+_Expected output:_ Containers `mindvault-postgres` (port 5433) and `mindvault-redis` (port 6379) are healthy.
 
 ### Step 4: Run Database Migrations
 
@@ -223,7 +261,7 @@ _Expected output:_ `Showcase Workspace initialization completed successfully in 
 
 ### Step 6: Verify Environment Readiness (Preflight CLI)
 
-Run the automated preflight diagnostic utility to verify connectivity before starting:
+Run the automated preflight diagnostic utility:
 
 ```bash
 pnpm demo:check
@@ -254,64 +292,76 @@ RESULT: ENVIRONMENT FULLY READY (Exit Code: 0)
 
 ### Step 7: Start Development Services
 
-Open three terminal windows and launch each service:
+Launch the frontend and services:
 
 ```bash
-# Terminal 1 — Backend Express API (Port 4000)
+# Terminal 1 — React Web Frontend (Port 5173)
+pnpm dev:web
+
+# Terminal 2 — Backend Express API (Port 4000)
 pnpm dev:api
 
-# Terminal 2 — Asynchronous Background Worker
+# Terminal 3 — Asynchronous Background Worker
 pnpm dev:worker
-
-# Terminal 3 — React Web Frontend (Port 5173)
-pnpm dev:web
 ```
 
 Open your browser to: **`http://localhost:5173`**.
 
-### Demonstration Credentials
+---
 
-Sign in with the isolated showcase account:
+## 8. Exploring the Application
+
+### 8.1 The Public Experience (`/`)
+When you first open `http://localhost:5173`, you will see the **Public Landing Page**:
+- **Interactive Showcase:** Click tabs across **Chat & Citations**, **Source Chunks**, and **Knowledge Graph** to interact with the offline showcase.
+- **Theme Switcher:** Toggle between **Warm Cream** (`#F7F5F0`) and **Dark Graphite** (`#171816`) in the top navigation bar.
+- **Launch Vault:** Click **"Launch Vault"** or **"Sign In"** to transition to the authenticated application.
+
+### 8.2 Authenticated Showcase Credentials
+Sign in with the pre-seeded showcase demonstration account:
 
 - **Email:** `demo@mindvault.local`
 - **Password:** `DemoPassword123!`
 
 > [!NOTE]  
-> These credentials access the isolated showcase workspace (`ws_demo_showcase_001`). For a guided 10–15 minute demonstration walkthrough with spoken scripts and test questions, see [`docs/DEMO_WALKTHROUGH.md`](docs/DEMO_WALKTHROUGH.md).
+> These credentials access the isolated showcase workspace (`ws_demo_showcase_001`). For a guided 10–15 minute presenter script with suggested questions and troubleshooting, consult [`docs/DEMO_WALKTHROUGH.md`](docs/DEMO_WALKTHROUGH.md).
 
 ---
 
-## 7. AI Provider Configuration
+## 9. AI Provider Configuration
 
-MindVault is powered by **Google Gemini** for generation, embeddings, and Knowledge Graph extraction:
+MindVault supports both cloud production and deterministic offline execution modes:
 
-### Google Gemini (Production & Development Default)
+### Google Gemini (Production Default)
 
-Provides low-latency, high-throughput streaming responses and 768-dimensional Matryoshka embeddings using Google's `@google/genai` SDK.
+Provides streaming generation and 768-dimensional Matryoshka embeddings via Google's `@google/genai` SDK:
 
 1. Obtain a Gemini API key from [Google AI Studio](https://aistudio.google.com/).
 2. Set in `.env`:
    ```ini
    LLM_PROVIDER=gemini
    EMBEDDING_PROVIDER=gemini
-   GEMINI_API_KEY=your_gemini_api_key_here
-   GEMINI_MODEL=gemini-3.5-flash
-   GEMINI_EMBEDDING_MODEL=gemini-embedding-2
+   GEMINI_API_KEY="your_gemini_api_key_here"
+   GEMINI_MODEL="gemini-2.5-flash"
+   GEMINI_EMBEDDING_MODEL="gemini-embedding-2"
    ```
 
 ### Offline Demonstration & Mock Mode (Zero External AI)
 
-When running offline or in unit test environments (`NODE_ENV=test` or `LLM_PROVIDER=mock`), MindVault utilizes deterministic mock providers. The pre-seeded showcase workspace contains pre-computed unit vectors, complete multi-turn conversation history with bracketed citations, and full knowledge graph topology. Presenters can explore the Document Library, Deep Search, Citation Panels, and Knowledge Graph without an active external API connection.
+When running offline or during testing (`NODE_ENV=test` or `LLM_PROVIDER=mock`), MindVault uses deterministic mock providers. The pre-seeded showcase workspace contains pre-computed unit vectors, complete multi-turn conversation history with bracketed citations, and full knowledge graph topology. Presenters can explore the Document Library, Deep Search, Citation Panels, and Knowledge Graph without an active external API connection.
 
 ---
 
-## 8. Application Features & User Journey
+## 10. Application Views & User Journey
 
-MindVault features four primary application views:
+MindVault features five integrated application views:
 
 ```
 ┌──────────────────┬─────────────────────────────────────────────────────────────────┐
 │ View             │ User Capabilities                                               │
+├──────────────────┼─────────────────────────────────────────────────────────────────┤
+│ Public Landing   │ Modern product overview, value proposition, and interactive     │
+│ & Showcase (/)   │ zero-auth showcase across Chat, Sources, and Knowledge Graph    │
 ├──────────────────┼─────────────────────────────────────────────────────────────────┤
 │ AI Chat          │ Multi-turn conversation, streaming SSE tokens, interactive      │
 │ Assistant        │ citations [S1], source inspection drawer, topic continuity      │
@@ -329,7 +379,7 @@ MindVault features four primary application views:
 
 ---
 
-## 9. API Reference Catalog
+## 11. API Reference Catalog
 
 All endpoints require authentication (Bearer token or cookie) and workspace authorization unless noted.
 
@@ -405,7 +455,7 @@ All endpoints require authentication (Bearer token or cookie) and workspace auth
 
 ---
 
-## 10. Knowledge Graph & GraphRAG
+## 12. Knowledge Graph & GraphRAG
 
 Traditional RAG flattens documents into isolated chunks. MindVault's GraphRAG engine models knowledge relationally:
 
@@ -416,7 +466,7 @@ Traditional RAG flattens documents into isolated chunks. MindVault's GraphRAG en
 
 ---
 
-## 11. Evaluation & Empirical Benchmark Results
+## 13. Evaluation & Empirical Benchmark Results
 
 MindVault includes automated quantitative evaluation harnesses covering information retrieval, generative grounding, conversational memory, and knowledge graph traversal.
 
@@ -433,27 +483,12 @@ MindVault includes automated quantitative evaluation harnesses covering informat
 | **Prompt Injection Containment**    | `pnpm rag:evaluate`          | Containment Rate %                   |       **100.0%**       | Adversarial instructions isolated via structural delimiters                         |
 | **Conversational Memory & Context** | `pnpm conversation:evaluate` | Passed Scenarios                     |   **15 / 15 (100%)**   | Evaluates pronoun resolution, ellipticals, memory, and abort recovery in 251ms      |
 | **Knowledge Graph Traversal**       | `pnpm graph:evaluate`        | Path Recall & Evidence %             |   **15 / 15 (100%)**   | Evaluates multi-hop path recall, entity resolution, and evidence provenance in 22ms |
-| **Monorepo Test Suite**             | `pnpm test`                  | Total Tests Passing                  |  **921 / 921 (100%)**  | Comprehensive unit, integration, and security tests across 77 test files            |
-
-### Running Evaluation Benchmarks
-
-```bash
-# Run Information Retrieval benchmark (Precision@K, Recall@K, MRR, nDCG@K)
-pnpm retrieval:evaluate
-
-# Run Generative RAG grounding benchmark (Citations, refusal, prompt injection)
-pnpm rag:evaluate
-
-# Run Conversational RAG 15-scenario benchmark (Pronouns, memory, recovery)
-pnpm conversation:evaluate
-
-# Run Knowledge Graph & GraphRAG benchmark (Multi-hop recall, evidence coverage)
-pnpm graph:evaluate
-```
+| **Showcase & Component Suite**      | `pnpm vitest run tests/`     | Landing & Showcase Tests             |     **8 / 8 (100%)**   | Tests mock data integrity, search filters, and theme contract                       |
+| **Monorepo Test Suite**             | `pnpm test`                  | Total Tests Passing                  |  **929 / 929 (100%)**  | Comprehensive unit, integration, and security tests across 78 test files            |
 
 ---
 
-## 12. Security & Privacy Architecture
+## 14. Security & Privacy Architecture
 
 MindVault implements defense-in-depth principles across authentication, database access, background workers, and streaming lifecycles:
 
@@ -469,27 +504,38 @@ MindVault implements defense-in-depth principles across authentication, database
 
 ---
 
-## 13. Presenter Walkthrough Guide
+## 15. Documentation Index
 
-MindVault includes a comprehensive, verified presenter guide for live evaluations, technical interviews, and architecture reviews.
+The repository maintains structured documentation organized into active technical guides, stage deliverables, and a complete historical archive:
 
-- **Guide Location:** [`docs/DEMO_WALKTHROUGH.md`](docs/DEMO_WALKTHROUGH.md)
-- **Duration:** 10–15 Minutes
-- **Walkthrough Structure:**
-  1. _Phase 1 (2 mins):_ Authentication, session lifecycle, and workspace tenancy.
-  2. _Phase 2 (3 mins):_ Document library, asynchronous status polling, metadata inspection, and download.
-  3. _Phase 3 (4 mins):_ Evidence-grounded conversational Q&A, bracketed citations `[S1]`, and source drawer inspection.
-  4. _Phase 4 (3 mins):_ Deep Vault Search with Hybrid RRF ($k=60$), semantic vector, and keyword modes.
-  5. _Phase 5 (3 mins):_ Interactive Knowledge Graph Explorer, entity drawer, and relation evidence inspection.
-- **Troubleshooting:** Quick-reference remediation matrix for Docker, PostgreSQL, Redis, Ollama, and port conflicts.
+### 15.1 Active Guides & Architectural Specifications (`docs/`)
+- **[Presenter Walkthrough Guide](docs/DEMO_WALKTHROUGH.md):** 10–15 minute presenter script, scenario questions, and live troubleshooting.
+- **[Architectural Decision Records](docs/ARCHITECTURE_DECISIONS.md):** Formal records of architectural choices including RRF $k=60$, pgvector, and GraphRAG.
+- **[Developer Onboarding Guide](docs/DEVELOPMENT.md):** Environment setup, script references, and testing conventions.
+- **[Local Worker Setup Guide](docs/LOCAL_WORKER_SETUP_GUIDE.md):** Launching background workers on local workstations.
+- **[Cloud Worker Deployment Guide](docs/CLOUD_WORKER_DEPLOYMENT_GUIDE.md):** Running background workers on container platforms.
+
+### 15.2 Stage Deliverables & Milestones
+- **[Stage 3 Milestone Deliverables](docs/s3/):** S3.0 Readiness Audit, S3.1 Optimization, S3.1-L Landing Page, and S3.2 Hygiene reports.
+- **[Stage 2.2 Live Gemini Verification](docs/s2-2/):** Verified real-provider Gemini generation and embedding test reports.
+
+### 15.3 Historical Document Archive (`docs/archive/`)
+To preserve complete transparency without root clutter, 109 historical reports have been relocated into the archive:
+- **[Historical Archive Index](docs/archive/README.md):** Overview, taxonomy, and search index for all 109 archived reports.
+- **[Archived Audits](docs/archive/audits/):** 39 security, architecture, SQL correctness, and readiness audit reports.
+- **[Archived Milestones](docs/archive/milestones/):** 55 milestone execution, verification, and git commit reports.
+- **[Archived Legacy Plans](docs/archive/legacy-plans/):** 15 historical blueprints, roadmaps, and migration specifications.
 
 ---
 
-## 14. Development & Quality Commands
+## 16. Development & Quality Commands
 
 ```bash
-# Run all 921 unit, integration, and security tests across monorepo
+# Run all unit, integration, and security tests across monorepo
 pnpm test
+
+# Run landing showcase component tests
+pnpm exec vitest run tests/landing-showcase.test.ts
 
 # Run preflight environment & service readiness verification CLI
 pnpm demo:check
@@ -509,13 +555,13 @@ pnpm format:check
 # Auto-format codebase
 pnpm format
 
-# Build all packages for production
+# Build all packages for production (verifies < 500 kB bundle optimization)
 pnpm build
 ```
 
 ---
 
-## 15. Project Status & Completed Milestones
+## 17. Project Roadmap & Milestone History
 
 ```
 [x] Phase 0: Project Foundation — Monorepo, Docker Compose, TypeScript Strict Mode, Express API, Worker, React Web.
@@ -527,33 +573,36 @@ pnpm build
 [x] Phase 6: Knowledge Graph & GraphRAG — Entity/relation extraction, entity normalization, verbatim text evidence, recursive CTE multi-hop traversal (GRAPH_TIMEOUT_MS=2500), interactive HTML5 canvas explorer.
 [x] Stage 1: Real-World RAG Evaluation — Comprehensive quantitative evaluation against golden technical corpus.
 [x] Stage 2: Security Architecture Hardening — Uniform 404 anti-enumeration (VULN-AUTHZ-01/02), SSE disconnect cancellation (VULN-RES-01).
-[x] Milestone 3.1: Build & Tooling Reliability — Zero TypeScript errors, zero ESLint errors, 100% Prettier compliance.
-[x] Milestone 3.2: Demo Readiness & Release Preparation — Deterministic seed system (pnpm db:seed), preflight verification CLI (pnpm demo:check), presenter walkthrough guide (docs/DEMO_WALKTHROUGH.md).
-[x] Milestone 3.3: Documentation Alignment — Modernized, verified README.md reflecting current project reality.
+[x] Stage 2.2 Phase A: Controlled Core Workflow Verification — Deterministic verification of core RAG and ingestion flows.
+[x] Stage 2.2 Phase B: Live Provider Verification — Live Google Gemini embedding (768d) & generation validation.
+[x] Stage 3.0: Product Readiness & Portfolio Release Assessment — Full portfolio readiness and architectural audit.
+[x] Stage 3.1: UI/UX Refinement & Bundle Optimization — ESLint resolution, dead code cleanup, Vite bundle optimization (< 500 kB).
+[x] Stage 3.1-L: Public Landing Page & Interactive Showcase — Minimalist editorial landing page, Warm Cream / Dark Graphite theme, interactive showcase.
+[x] Stage 3.2: Documentation, Repository Hygiene & Release Polish — Historical reports archived (docs/archive/), documentation index, link audit.
 ```
 
 ---
 
-## 16. Known Scope & Boundaries
+## 18. Known Scope & Boundaries
 
 To preserve presentation integrity, understand what is implemented versus what is deferred:
 
 - **Local Showcase Scope:** The seeded demo account (`demo@mindvault.local`) and password (`DemoPassword123!`) are exclusively for local demonstrations. Seeded embeddings (`mock-embed-768`) are deterministic unit vectors generated via SHA-256 for offline reproducibility; they are not trained semantic models.
-- **Bundle Chunk Size:** Vite emits a non-blocking chunk warning during production build (`dist/assets/index-*.js` is ~678 kB). This is harmless for local use and can be optimized with dynamic `import()` in future polish passes.
-- **Live Graph Extraction:** Live extraction of newly uploaded files requires a configured Gemini API key (`gemini-3.5-flash`). The showcase workspace ships with pre-extracted graph topology so live extraction is not required for demonstrations.
+- **Production Bundle:** Optimized via Rollup manual chunking in Stage 3.1 (`lucide-react` chunked into a separate vendor asset). Both application chunk (437 kB) and vendor chunk (358 kB) stay comfortably below Vite's 500 kB threshold with zero chunk warnings.
+- **Live Graph Extraction:** Live extraction of newly uploaded files requires a configured Gemini API key (`gemini-2.5-flash`). The showcase workspace ships with pre-extracted graph topology so live extraction is not required for demonstrations.
 
 ---
 
-## 17. Contributing
+## 19. Contributing
 
 Contributions are welcome. Please follow these principles:
 
 1. Ensure all code changes maintain TypeScript strict mode.
-2. Run `pnpm test` to ensure zero regressions across the 921 existing tests.
+2. Run `pnpm test` to ensure zero regressions across existing tests.
 3. Run `pnpm typecheck`, `pnpm lint`, and `pnpm format:check` before submitting pull requests.
 
 ---
 
-## 18. License
+## 20. License
 
 This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.

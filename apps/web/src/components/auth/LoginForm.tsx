@@ -4,9 +4,10 @@ import { Lock, Mail, AlertCircle, Loader2 } from 'lucide-react';
 
 interface LoginFormProps {
   onSwitchToRegister: () => void;
+  onBackToHome?: () => void;
 }
 
-export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister }) => {
+export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister, onBackToHome }) => {
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -30,9 +31,20 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister }) => {
   return (
     <div className="w-full max-w-md mx-auto p-8 rounded-2xl bg-theme-surface border border-theme-border shadow-xl backdrop-blur-sm">
       <div className="mb-6 text-center">
-        <div className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg">
-          MV
-        </div>
+        {onBackToHome ? (
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg hover:bg-theme-accent hover:text-white transition-all shadow-xs cursor-pointer"
+            title="Return to Home"
+          >
+            MV
+          </button>
+        ) : (
+          <div className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg">
+            MV
+          </div>
+        )}
         <h2 className="text-2xl font-bold text-theme-text tracking-tight font-serif">
           Sign in to MindVault
         </h2>
@@ -95,15 +107,29 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister }) => {
         </button>
       </form>
 
-      <div className="mt-6 text-center text-xs text-theme-text-muted">
-        Don&apos;t have an account?{' '}
-        <button
-          type="button"
-          onClick={onSwitchToRegister}
-          className="text-theme-text hover:underline font-medium"
-        >
-          Register for MindVault
-        </button>
+      <div className="mt-6 text-center text-xs text-theme-text-muted space-y-2">
+        <div>
+          Don&apos;t have an account?{' '}
+          <button
+            type="button"
+            onClick={onSwitchToRegister}
+            className="text-theme-text hover:underline font-medium"
+          >
+            Register for MindVault
+          </button>
+        </div>
+
+        {onBackToHome && (
+          <div>
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="text-theme-text-muted hover:text-theme-text transition-colors"
+            >
+              ← Back to Home
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

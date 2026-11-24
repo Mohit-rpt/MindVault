@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { useTheme } from './context/ThemeContext';
 import { LoginForm } from './components/auth/LoginForm';
 import { RegisterForm } from './components/auth/RegisterForm';
+import { LandingPage } from './components/landing/LandingPage';
 import { ConversationSidebar } from './components/assistant/ConversationSidebar';
 import { KnowledgeAssistant } from './components/assistant/KnowledgeAssistant';
 import { DocumentLibrary } from './components/documents/DocumentLibrary';
@@ -17,7 +18,35 @@ const MainApp: React.FC = () => {
   const { user, isLoading, activeWorkspace, accessToken } = useAuth();
   const { theme } = useTheme();
 
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  // Public routing state ('/' | '/login' | '/register')
+  const [currentPath, setCurrentPath] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname;
+      if (path === '/login') return '/login';
+      if (path === '/register') return '/register';
+    }
+    return '/';
+  });
+
+  // Listen for browser back/forward popstate
+  useEffect(() => {
+    const handlePopState = () => {
+      const path = window.location.pathname;
+      setCurrentPath(path);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateTo = (path: string) => {
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', path);
+      setCurrentPath(path);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const [activeView, setActiveView] = useState<'chat' | 'documents' | 'search' | 'graph'>('chat');
 
   // Sidebar states
@@ -187,22 +216,48 @@ const MainApp: React.FC = () => {
     );
   }
 
-  // Unauthenticated Portal (Warm Cream & Dark Graphite)
+  // Unauthenticated Portal & Public Landing Page
   if (!user) {
-    return (
-      <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md">
-          {authMode === 'login' ? (
-            <LoginForm onSwitchToRegister={() => setAuthMode('register')} />
-          ) : (
-            <RegisterForm onSwitchToLogin={() => setAuthMode('login')} />
-          )}
+    if (currentPath === '/login') {
+      return (
+        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
+          <div className="w-full max-w-md">
+            <LoginForm
+              onSwitchToRegister={() => navigateTo('/register')}
+              onBackToHome={() => navigateTo('/')}
+            />
 
-          <footer className="mt-8 text-center text-xs text-theme-text-muted">
-            MindVault • Evidence-Grounded AI Knowledge Companion
-          </footer>
+            <footer className="mt-8 text-center text-xs text-theme-text-muted">
+              MindVault • Evidence-Grounded AI Knowledge Companion
+            </footer>
+          </div>
         </div>
-      </div>
+      );
+    }
+
+    if (currentPath === '/register') {
+      return (
+        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
+          <div className="w-full max-w-md">
+            <RegisterForm
+              onSwitchToLogin={() => navigateTo('/login')}
+              onBackToHome={() => navigateTo('/')}
+            />
+
+            <footer className="mt-8 text-center text-xs text-theme-text-muted">
+              MindVault • Evidence-Grounded AI Knowledge Companion
+            </footer>
+          </div>
+        </div>
+      );
+    }
+
+    // Default: Public Landing Page at '/'
+    return (
+      <LandingPage
+        onNavigateToLogin={() => navigateTo('/login')}
+        onNavigateToRegister={() => navigateTo('/register')}
+      />
     );
   }
 
