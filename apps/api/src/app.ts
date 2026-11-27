@@ -2,7 +2,7 @@ import express, { Express, Request, Response } from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
-import { env } from './config/env.js';
+import { env, parseTrustProxy, parseCorsOrigins, isOriginAllowed } from './config/env.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { healthRouter } from './routes/health.js';
@@ -18,24 +18,57 @@ import { companionRouter } from './modules/companion/companion.routes.js';
 export function createApp(): Express {
   const app = express();
 
-  // 1. HTTP Security Headers (§SEC-08)
+  // 0. Trusted Proxy Configuration (§FIND-S37-06)
+  // Ensures accurate client IP extraction behind Cloudflare CDN and Render reverse proxies
+  app.set('trust proxy', parseTrustProxy(env.TRUST_PROXY));
+
+  // 1. HTTP Security Headers (§SEC-08, §FIND-S37-06)
   app.use(
     helmet({
-      contentSecurityPolicy: false, // REST & SSE API serving JSON/events; CSP enforced at frontend host
-      crossOriginResourcePolicy: { policy: 'cross-origin' }, // Allows cross-origin SPA requests (Vercel -> Render)
-      frameguard: { action: 'deny' }, // Anti-clickjacking
+      contentSecurityPolicy: false, // REST & SSE API serving JSON/events; CSP enforced at frontend CDN/Pages host
+      crossOriginResourcePolicy: { policy: 'cross-origin' }, // Allows cross-origin SPA requests
+      frameguard: { action: 'deny' }, // Anti-clickjacking (X-Frame-Options: DENY)
+      xContentTypeOptions: true, // MIME sniffing protection (X-Content-Type-Options: nosniff)
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
       hsts:
-        env.NODE_ENV === 'production'
+        env.NODE_ENV === 'production' || env.NODE_ENV === 'staging'
           ? { maxAge: 15552000, includeSubDomains: true, preload: true }
           : false,
     }),
   );
 
-  // 2. Cross-Origin Resource Sharing
+  // 2. Cross-Origin Resource Sharing (§FIND-S37-06)
+  const allowedOrigins = (env as any).CORS_ORIGINS || parseCorsOrigins(env.CORS_ORIGIN);
   app.use(
     cors({
-      origin: env.CORS_ORIGIN,
+      origin: (origin, callback) => {
+        // If request has no Origin header (same-origin, curl, server-to-server health probes),
+        // supply the primary configured origin for headers while allowing the request
+        if (!origin) {
+          return callback(null, allowedOrigins[0] || true);
+        }
+        if (isOriginAllowed(origin, allowedOrigins)) {
+          return callback(null, origin);
+        }
+        return callback(null, false);
+      },
       credentials: true,
+      methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Workspace-ID',
+        'X-Diagnostics-Token',
+        'X-Requested-With',
+        'X-CSRF-Token',
+        'Accept',
+      ],
+      exposedHeaders: [
+        'Content-Disposition',
+        'X-RateLimit-Limit',
+        'X-RateLimit-Remaining',
+        'X-RateLimit-Reset',
+      ],
     }),
   );
   app.use(express.json({ limit: '10mb' }));

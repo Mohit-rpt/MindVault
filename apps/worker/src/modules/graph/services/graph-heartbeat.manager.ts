@@ -41,6 +41,7 @@ export class GraphHeartbeatManager {
   private isRenewing = false;
   private activeRenewalPromise: Promise<boolean> | null = null;
   private isFenced = false;
+  private isPersistenceActive = false;
 
   constructor(options: HeartbeatManagerOptions) {
     this.documentId = options.documentId;
@@ -50,7 +51,7 @@ export class GraphHeartbeatManager {
     this.redisClient = options.redisClient;
     this.prisma = options.prisma;
     this.intervalMs = options.intervalMs ?? 15000;
-    this.leaseTtlSeconds = options.leaseTtlSeconds ?? 60;
+    this.leaseTtlSeconds = options.leaseTtlSeconds ?? 120;
     this.onFenced = options.onFenced;
     this.logger = new Logger(`HeartbeatManager:${this.documentId}`);
   }
@@ -71,6 +72,35 @@ export class GraphHeartbeatManager {
 
   public isWorkerFenced(): boolean {
     return this.isFenced;
+  }
+
+  public isPersistenceCoordinated(): boolean {
+    return this.isPersistenceActive;
+  }
+
+  /**
+   * Coordinates heartbeat with in-flight persistence transactions.
+   * 1. Awaits in-flight renewal so no overlapping queries occur.
+   * 2. Sets isPersistenceActive = true so periodic ticks will only renew Redis and skip PostgreSQL document
+   *    row updates while the transaction holds the document row lock.
+   */
+  public async beginPersistenceCoordination(): Promise<void> {
+    if (this.state !== 'ACTIVE' || this.isFenced) {
+      return;
+    }
+
+    if (this.isRenewing && this.activeRenewalPromise) {
+      await this.activeRenewalPromise;
+    }
+
+    this.isPersistenceActive = true;
+  }
+
+  /**
+   * Releases persistence coordination. Resets isPersistenceActive flag so normal dual renewals resume.
+   */
+  public endPersistenceCoordination(): void {
+    this.isPersistenceActive = false;
   }
 
   /**
@@ -130,7 +160,17 @@ export class GraphHeartbeatManager {
       return false;
     }
 
-    // Step 2: PostgreSQL Durable Lease Renewal (Timezone-safe UTC query)
+    // Step 2: Skip PostgreSQL document row update if persistence transaction is actively locking the row.
+    // The active transaction already holds a row lock and will commit the updated heartbeat
+    // and lease timestamps atomically upon completion.
+    if (this.isPersistenceActive) {
+      this.logger.debug(
+        'Persistence transaction active; skipping out-of-band PostgreSQL document update to prevent lock contention',
+      );
+      return true;
+    }
+
+    // Step 3: PostgreSQL Durable Lease Renewal (Timezone-safe UTC query)
     try {
       const rowsUpdated =
         this.leaseGeneration !== undefined
@@ -143,7 +183,7 @@ export class GraphHeartbeatManager {
                 to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
               ),
               '{graphLeaseExpiresAt}',
-              to_jsonb(to_char((clock_timestamp() + INTERVAL '60 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+              to_jsonb(to_char((clock_timestamp() + INTERVAL '120 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
             )
             WHERE id = ${this.documentId}
               AND metadata->>'extractionRunId' = ${this.extractionRunId}
@@ -161,7 +201,7 @@ export class GraphHeartbeatManager {
                 to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
               ),
               '{graphLeaseExpiresAt}',
-              to_jsonb(to_char((clock_timestamp() + INTERVAL '60 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+              to_jsonb(to_char((clock_timestamp() + INTERVAL '120 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
             )
             WHERE id = ${this.documentId}
               AND metadata->>'extractionRunId' = ${this.extractionRunId}

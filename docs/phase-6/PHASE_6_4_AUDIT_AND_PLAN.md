@@ -2256,15 +2256,24 @@ sequenceDiagram
 ### Task 6.4.2: Runtime Worker Mount & Graceful Shutdown Deferral
 
 - **Objective:** Mount `GraphExtractionWorker` in `apps/worker` and implement graceful shutdown deferral via `job.moveToWait(token)` and `WaitingError`.
+- **Status:** **COMPLETE & VERIFIED** (November 23, 2026)
+- **Closure Record & Verification Evidence:**
+  - Comprehensive Integration Suite: `tests/worker-shutdown.integration.test.ts` (12 passed, 1 skipped for POSIX, 0 failed).
+  - Regression Suites: 63 tests passed across `worker.test.ts`, `unified-queue-dispatch.test.ts`, `graph-worker-shutdown.test.ts`, and `queue-isolation.integration.test.ts`.
+  - Monorepo Typecheck: 0 errors across all 5 workspace projects (`npm run typecheck`).
+  - Authoritative Closure Audit: `docs/audits/PHASE_6_4_2_CLOSURE_REPORT.md`.
+  - Slices Completed: 6.4.2A (Root Signal & Single-Flight Dedup), 6.4.2B (Two-Tier Queue Sync & Capability Routing), 6.4.2C (Subprocess Shutdown & Deferral Verification).
+  - Future Hardening Item Logged: Startup signal registration race window in `apps/worker/src/index.ts` (handlers attached after `await worker.start()`). Tracked for separate infrastructure task.
 - **Affected Files:**
   - `apps/worker/src/worker.ts`
   - `apps/worker/src/index.ts`
-  - `apps/api/src/modules/graph/worker/graph-extraction.worker.ts`
-- **Dependencies:** Task 6.4.1.
+  - `apps/worker/src/modules/graph/worker/graph-extraction.worker.ts`
+  - `tests/worker-shutdown.integration.test.ts` (New Integration Suite)
+- **Dependencies:** Task 6.4.1 (Complete).
 - **Acceptance Criteria:**
-  - `SIGTERM` pauses polling; in-flight job cleanly defers to `wait` state in BullMQ.
-  - Document status transitions to `QUEUED` with checkpoint saved; never marked `COMPLETED` on interruption.
-- **Test Plan:** Integration test testing worker start, pause, deferral via `moveToWait`, and 15s deadline fallback.
+  - `SIGTERM` pauses polling; in-flight job cleanly defers to `wait` state in BullMQ. [VERIFIED: PASS]
+  - Document status transitions to `QUEUED` with checkpoint saved; never marked `COMPLETED` on interruption. [VERIFIED: PASS]
+- **Test Plan:** Integration test testing worker start, pause, deferral via `moveToWait`, and 15s deadline fallback. [VERIFIED: PASS]
 
 ---
 

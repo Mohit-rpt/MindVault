@@ -1,0 +1,466 @@
+{
+  "metadata": {
+    "timestamp": "2026-11-21T10:34:04.448Z",
+    "environment": {
+      "platform": "Windows_NT 10.0.26300 (x64)",
+      "nodeVersion": "v24.22.3",
+      "databaseUrlSanitized": "postgresql://[REDACTED]@ep-patient-wind-armyo4l4-pooler.c-4.us-west-2.aws.neon.tech/neondb (SSL: require)",
+      "redisUrlSanitized": "rediss://default:[REDACTED]@bright-fish-115122.upstash.io:6379"
+    },
+    "connectivity": {
+      "database": {
+        "connected": true,
+        "latencyMs": 4547
+      },
+      "redis": {
+        "connected": true,
+        "latencyMs": 791
+      }
+    },
+    "candidateLimit": 100,
+    "totalCandidatesFound": 11,
+    "truncated": false
+  },
+  "summary": {
+    "totalInspected": 11,
+    "healthyQueued": 0,
+    "staleMissingJob": 10,
+    "jobFailed": 1,
+    "jobActive": 0,
+    "jobDelayed": 0,
+    "jobCompletedDbStale": 0,
+    "jobRoutingAmbiguous": 0,
+    "auditInconclusive": 0
+  },
+  "details": [
+    {
+      "documentId": "b5821c15-b30d-4275-a77a-3c46058dfc7b",
+      "workspaceId": "1acc6e41-252a-4186-bc9c-45a3573f66a4",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_b5821c15-b30d-4275-a77a-3c46058dfc7b",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4--cloud",
+        "document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4--local",
+        "document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4--cloud",
+          "jobId": "proc_b5821c15-b30d-4275-a77a-3c46058dfc7b",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4--local",
+          "jobId": "proc_b5821c15-b30d-4275-a77a-3c46058dfc7b",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4",
+          "jobId": "proc_b5821c15-b30d-4275-a77a-3c46058dfc7b",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_b5821c15-b30d-4275-a77a-3c46058dfc7b",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4--cloud, document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4--local, document-processing--1acc6e41-252a-4186-bc9c-45a3573f66a4, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_b5821c15-b30d-4275-a77a-3c46058dfc7b is absent from all candidate queues."
+    },
+    {
+      "documentId": "339a3917-8546-49cb-9674-e684fe120e44",
+      "workspaceId": "6801f725-0fdd-47cf-9d31-6cb17849c5a2",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_339a3917-8546-49cb-9674-e684fe120e44",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2--cloud",
+        "document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2--local",
+        "document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2--cloud",
+          "jobId": "proc_339a3917-8546-49cb-9674-e684fe120e44",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2--local",
+          "jobId": "proc_339a3917-8546-49cb-9674-e684fe120e44",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2",
+          "jobId": "proc_339a3917-8546-49cb-9674-e684fe120e44",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_339a3917-8546-49cb-9674-e684fe120e44",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2--cloud, document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2--local, document-processing--6801f725-0fdd-47cf-9d31-6cb17849c5a2, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_339a3917-8546-49cb-9674-e684fe120e44 is absent from all candidate queues."
+    },
+    {
+      "documentId": "4fb630bf-fb1b-40ec-9aba-c9b49d638171",
+      "workspaceId": "1b3e5fd5-c180-4d0d-a189-652abfe9e2c1",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_4fb630bf-fb1b-40ec-9aba-c9b49d638171",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1--cloud",
+        "document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1--local",
+        "document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1--cloud",
+          "jobId": "proc_4fb630bf-fb1b-40ec-9aba-c9b49d638171",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1--local",
+          "jobId": "proc_4fb630bf-fb1b-40ec-9aba-c9b49d638171",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1",
+          "jobId": "proc_4fb630bf-fb1b-40ec-9aba-c9b49d638171",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_4fb630bf-fb1b-40ec-9aba-c9b49d638171",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1--cloud, document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1--local, document-processing--1b3e5fd5-c180-4d0d-a189-652abfe9e2c1, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_4fb630bf-fb1b-40ec-9aba-c9b49d638171 is absent from all candidate queues."
+    },
+    {
+      "documentId": "77c7d980-b256-4376-9a31-0ac55808d9e4",
+      "workspaceId": "582da64c-6e2e-4da0-b8f9-c1b06fafaad1",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_77c7d980-b256-4376-9a31-0ac55808d9e4",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1--cloud",
+        "document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1--local",
+        "document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1--cloud",
+          "jobId": "proc_77c7d980-b256-4376-9a31-0ac55808d9e4",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1--local",
+          "jobId": "proc_77c7d980-b256-4376-9a31-0ac55808d9e4",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1",
+          "jobId": "proc_77c7d980-b256-4376-9a31-0ac55808d9e4",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_77c7d980-b256-4376-9a31-0ac55808d9e4",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1--cloud, document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1--local, document-processing--582da64c-6e2e-4da0-b8f9-c1b06fafaad1, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_77c7d980-b256-4376-9a31-0ac55808d9e4 is absent from all candidate queues."
+    },
+    {
+      "documentId": "33906786-43f3-4db2-a526-e937dad2fb04",
+      "workspaceId": "dbb20950-3711-430a-9930-fe6a790460ce",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_33906786-43f3-4db2-a526-e937dad2fb04",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--dbb20950-3711-430a-9930-fe6a790460ce--cloud",
+        "document-processing--dbb20950-3711-430a-9930-fe6a790460ce--local",
+        "document-processing--dbb20950-3711-430a-9930-fe6a790460ce",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--dbb20950-3711-430a-9930-fe6a790460ce--cloud",
+          "jobId": "proc_33906786-43f3-4db2-a526-e937dad2fb04",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--dbb20950-3711-430a-9930-fe6a790460ce--local",
+          "jobId": "proc_33906786-43f3-4db2-a526-e937dad2fb04",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--dbb20950-3711-430a-9930-fe6a790460ce",
+          "jobId": "proc_33906786-43f3-4db2-a526-e937dad2fb04",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_33906786-43f3-4db2-a526-e937dad2fb04",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--dbb20950-3711-430a-9930-fe6a790460ce--cloud, document-processing--dbb20950-3711-430a-9930-fe6a790460ce--local, document-processing--dbb20950-3711-430a-9930-fe6a790460ce, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_33906786-43f3-4db2-a526-e937dad2fb04 is absent from all candidate queues."
+    },
+    {
+      "documentId": "b3732613-50c5-4a5d-898b-75f4ce484809",
+      "workspaceId": "67e8588e-58f8-4f63-849b-5b2583b8d086",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_b3732613-50c5-4a5d-898b-75f4ce484809",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086--cloud",
+        "document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086--local",
+        "document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086--cloud",
+          "jobId": "proc_b3732613-50c5-4a5d-898b-75f4ce484809",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086--local",
+          "jobId": "proc_b3732613-50c5-4a5d-898b-75f4ce484809",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086",
+          "jobId": "proc_b3732613-50c5-4a5d-898b-75f4ce484809",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_b3732613-50c5-4a5d-898b-75f4ce484809",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086--cloud, document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086--local, document-processing--67e8588e-58f8-4f63-849b-5b2583b8d086, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_b3732613-50c5-4a5d-898b-75f4ce484809 is absent from all candidate queues."
+    },
+    {
+      "documentId": "725bf9b0-36f3-4125-8731-f57d19319626",
+      "workspaceId": "79f40b02-d03d-40f7-a915-cf094f249cca",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_725bf9b0-36f3-4125-8731-f57d19319626",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--79f40b02-d03d-40f7-a915-cf094f249cca--cloud",
+        "document-processing--79f40b02-d03d-40f7-a915-cf094f249cca--local",
+        "document-processing--79f40b02-d03d-40f7-a915-cf094f249cca",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--79f40b02-d03d-40f7-a915-cf094f249cca--cloud",
+          "jobId": "proc_725bf9b0-36f3-4125-8731-f57d19319626",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--79f40b02-d03d-40f7-a915-cf094f249cca--local",
+          "jobId": "proc_725bf9b0-36f3-4125-8731-f57d19319626",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--79f40b02-d03d-40f7-a915-cf094f249cca",
+          "jobId": "proc_725bf9b0-36f3-4125-8731-f57d19319626",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_725bf9b0-36f3-4125-8731-f57d19319626",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--79f40b02-d03d-40f7-a915-cf094f249cca--cloud, document-processing--79f40b02-d03d-40f7-a915-cf094f249cca--local, document-processing--79f40b02-d03d-40f7-a915-cf094f249cca, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_725bf9b0-36f3-4125-8731-f57d19319626 is absent from all candidate queues."
+    },
+    {
+      "documentId": "924dfdcc-82f8-4e6e-9d2d-68d5e70dffaf",
+      "workspaceId": "0de918eb-1e8c-4191-9ea3-0b701bf35611",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_924dfdcc-82f8-4e6e-9d2d-68d5e70dffaf",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611--cloud",
+        "document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611--local",
+        "document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611--cloud",
+          "jobId": "proc_924dfdcc-82f8-4e6e-9d2d-68d5e70dffaf",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611--local",
+          "jobId": "proc_924dfdcc-82f8-4e6e-9d2d-68d5e70dffaf",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611",
+          "jobId": "proc_924dfdcc-82f8-4e6e-9d2d-68d5e70dffaf",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_924dfdcc-82f8-4e6e-9d2d-68d5e70dffaf",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611--cloud, document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611--local, document-processing--0de918eb-1e8c-4191-9ea3-0b701bf35611, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_924dfdcc-82f8-4e6e-9d2d-68d5e70dffaf is absent from all candidate queues."
+    },
+    {
+      "documentId": "d6e421e5-6b39-4f87-8019-14dcce218c6f",
+      "workspaceId": "0dea492d-4672-42cc-95c9-f568d897fc59",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_d6e421e5-6b39-4f87-8019-14dcce218c6f",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--0dea492d-4672-42cc-95c9-f568d897fc59--cloud",
+        "document-processing--0dea492d-4672-42cc-95c9-f568d897fc59--local",
+        "document-processing--0dea492d-4672-42cc-95c9-f568d897fc59",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--0dea492d-4672-42cc-95c9-f568d897fc59--cloud",
+          "jobId": "proc_d6e421e5-6b39-4f87-8019-14dcce218c6f",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--0dea492d-4672-42cc-95c9-f568d897fc59--local",
+          "jobId": "proc_d6e421e5-6b39-4f87-8019-14dcce218c6f",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--0dea492d-4672-42cc-95c9-f568d897fc59",
+          "jobId": "proc_d6e421e5-6b39-4f87-8019-14dcce218c6f",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_d6e421e5-6b39-4f87-8019-14dcce218c6f",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--0dea492d-4672-42cc-95c9-f568d897fc59--cloud, document-processing--0dea492d-4672-42cc-95c9-f568d897fc59--local, document-processing--0dea492d-4672-42cc-95c9-f568d897fc59, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_d6e421e5-6b39-4f87-8019-14dcce218c6f is absent from all candidate queues."
+    },
+    {
+      "documentId": "9ebeb350-b7ef-4ae6-b466-5d59a880f3b0",
+      "workspaceId": "18782c36-8714-47c7-ad69-c70e3de4c381",
+      "databaseStatus": "UPLOADED",
+      "expectedJobId": "proc_9ebeb350-b7ef-4ae6-b466-5d59a880f3b0",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--18782c36-8714-47c7-ad69-c70e3de4c381--cloud",
+        "document-processing--18782c36-8714-47c7-ad69-c70e3de4c381--local",
+        "document-processing--18782c36-8714-47c7-ad69-c70e3de4c381",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--18782c36-8714-47c7-ad69-c70e3de4c381--cloud",
+          "jobId": "proc_9ebeb350-b7ef-4ae6-b466-5d59a880f3b0",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--18782c36-8714-47c7-ad69-c70e3de4c381--local",
+          "jobId": "proc_9ebeb350-b7ef-4ae6-b466-5d59a880f3b0",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--18782c36-8714-47c7-ad69-c70e3de4c381",
+          "jobId": "proc_9ebeb350-b7ef-4ae6-b466-5d59a880f3b0",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_9ebeb350-b7ef-4ae6-b466-5d59a880f3b0",
+          "exists": false
+        }
+      ],
+      "classification": "STALE_MISSING_JOB",
+      "evidence": "Inspected 4 candidate queues without match: document-processing--18782c36-8714-47c7-ad69-c70e3de4c381--cloud, document-processing--18782c36-8714-47c7-ad69-c70e3de4c381--local, document-processing--18782c36-8714-47c7-ad69-c70e3de4c381, document-processing",
+      "reason": "Document is UPLOADED in PostgreSQL but job proc_9ebeb350-b7ef-4ae6-b466-5d59a880f3b0 is absent from all candidate queues."
+    },
+    {
+      "documentId": "5d738b3c-cd31-4edb-b59d-3d6d4b0c9421",
+      "workspaceId": "374f2a69-0192-451a-868f-ad5bd1afd978",
+      "databaseStatus": "QUEUED",
+      "expectedJobId": "proc_5d738b3c-cd31-4edb-b59d-3d6d4b0c9421",
+      "intendedCapability": "cloud",
+      "candidateQueues": [
+        "document-processing--374f2a69-0192-451a-868f-ad5bd1afd978--cloud",
+        "document-processing--374f2a69-0192-451a-868f-ad5bd1afd978--local",
+        "document-processing--374f2a69-0192-451a-868f-ad5bd1afd978",
+        "document-processing"
+      ],
+      "observations": [
+        {
+          "queueName": "document-processing--374f2a69-0192-451a-868f-ad5bd1afd978--cloud",
+          "jobId": "proc_5d738b3c-cd31-4edb-b59d-3d6d4b0c9421",
+          "exists": true,
+          "state": "failed",
+          "timestamp": 1795245907604,
+          "attemptsMade": 3,
+          "failedReason": "Document 5d738b3c-cd31-4edb-b59d-3d6d4b0c9421 not found in database"
+        },
+        {
+          "queueName": "document-processing--374f2a69-0192-451a-868f-ad5bd1afd978--local",
+          "jobId": "proc_5d738b3c-cd31-4edb-b59d-3d6d4b0c9421",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing--374f2a69-0192-451a-868f-ad5bd1afd978",
+          "jobId": "proc_5d738b3c-cd31-4edb-b59d-3d6d4b0c9421",
+          "exists": false
+        },
+        {
+          "queueName": "document-processing",
+          "jobId": "proc_5d738b3c-cd31-4edb-b59d-3d6d4b0c9421",
+          "exists": false
+        }
+      ],
+      "classification": "JOB_FAILED",
+      "evidence": "Job proc_5d738b3c-cd31-4edb-b59d-3d6d4b0c9421 failed in queue 'document-processing--374f2a69-0192-451a-868f-ad5bd1afd978--cloud' (attemptsMade: 3, reason: \"Document 5d738b3c-cd31-4edb-b59d-3d6d4b0c9421 not found in database\")",
+      "reason": "Document remains queued in PostgreSQL but processing job exhausted retry attempts and failed in BullMQ."
+    }
+  ],
+  "safetyDeclarations": {
+    "noJobsModified": true,
+    "noWorkersStarted": true,
+    "noDatabaseRecordsModified": true,
+    "noDocumentFilesModified": true,
+    "noSecretsExposed": true
+  }
+}

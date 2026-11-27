@@ -106,6 +106,11 @@ export interface GraphRelationRecord {
   updatedAt: Date;
 }
 
+export interface UpsertAliasResult {
+  alias: GraphAliasRecord;
+  status: 'CREATED' | 'ALREADY_EXISTS_SAME_ENTITY' | 'CONFLICT_DIFFERENT_ENTITY';
+}
+
 export interface IGraphRepository {
   findEntityById(workspaceId: string, id: string): Promise<GraphEntityRecord | null>;
   findEntitiesByIds(workspaceId: string, ids: string[]): Promise<GraphEntityRecord[]>;
@@ -121,6 +126,7 @@ export interface IGraphRepository {
     data: UpdateEntityInput,
   ): Promise<GraphEntityRecord>;
   createAlias(input: CreateAliasInput): Promise<GraphAliasRecord>;
+  upsertAlias(input: CreateAliasInput): Promise<UpsertAliasResult>;
   createRelation(input: CreateRelationInput): Promise<GraphRelationRecord>;
   createMention(input: CreateMentionInput): Promise<{ id: string }>;
   createEvidence(input: CreateEvidenceInput): Promise<{ id: string }>;

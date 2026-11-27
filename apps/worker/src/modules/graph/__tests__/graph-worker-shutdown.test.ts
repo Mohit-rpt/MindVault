@@ -171,7 +171,7 @@ const { mockPrisma, dbState } = vi.hoisted(() => {
       }
 
       // Pending dispatch update
-      if (sql.includes("'{pendingDispatch}'")) {
+      if (sql.includes("'{pendingDispatch}'") && !sql.includes("'{graphFinalizationReceipt}'")) {
         if (doc) {
           try {
             doc.metadata.pendingDispatch =
@@ -188,10 +188,18 @@ const { mockPrisma, dbState } = vi.hoisted(() => {
         if (!doc) return 1;
         const targetRunId = values[2];
         const targetWorkerToken = values[3];
+        const targetLeaseGen = values[4];
         if (targetRunId && doc.metadata?.extractionRunId !== targetRunId) {
           return 0;
         }
         if (targetWorkerToken && doc.metadata?.graphWorkerToken !== targetWorkerToken) {
+          return 0;
+        }
+        if (
+          targetLeaseGen !== undefined &&
+          doc.metadata?.graphLeaseGeneration != null &&
+          BigInt(doc.metadata.graphLeaseGeneration) !== BigInt(targetLeaseGen)
+        ) {
           return 0;
         }
         try {
@@ -202,6 +210,8 @@ const { mockPrisma, dbState } = vi.hoisted(() => {
         }
         doc.metadata.graphStatus = 'COMPLETED';
         doc.metadata.graphWorkerToken = null;
+        doc.metadata.graphLeaseExpiresAt = null;
+        doc.metadata.graphHeartbeatAt = null;
         return 1;
       }
 
@@ -240,6 +250,8 @@ const { mockPrisma, dbState } = vi.hoisted(() => {
         doc.metadata.graphStatus = 'PROCESSING';
         doc.metadata.graphWorkerToken = targetWorkerToken;
         doc.metadata.graphHeartbeatAt = new Date().toISOString();
+        const currentGen = BigInt(doc.metadata.graphLeaseGeneration || 0);
+        doc.metadata.graphLeaseGeneration = (currentGen + 1n).toString();
         return 1;
       }
 
@@ -274,6 +286,24 @@ const { mockPrisma, dbState } = vi.hoisted(() => {
         : Array.isArray(strings)
           ? strings.join(' ')
           : String(strings);
+
+      // Tier 1 Document Row Lock: FOR NO KEY UPDATE
+      if (sql.includes('FOR NO KEY UPDATE')) {
+        let doc: any = null;
+        for (const val of values) {
+          if (typeof val === 'string' && dbState.documents.has(val)) {
+            doc = dbState.documents.get(val);
+            break;
+          }
+        }
+        if (!doc && dbState.documents.size > 0) {
+          doc = Array.from(dbState.documents.values())[0];
+        }
+        if (doc) {
+          return [{ id: doc.id, metadata: doc.metadata }];
+        }
+        return [];
+      }
 
       // Leader election
       if (sql.includes('pg_try_advisory_xact_lock')) {
@@ -368,6 +398,7 @@ import { MockExtractionProvider } from '../providers/mock-extraction.provider.js
 import { graphRepository } from '../repositories/graph.repository.js';
 import { WaitingError } from 'bullmq';
 import crypto from 'node:crypto';
+import { computeChunkManifestHash } from '@mindvault/shared';
 
 describe('MindVault Task 6.4.2 — Final Shutdown & Lease Race Adversarial Suite', () => {
   let wsId: string;
@@ -397,6 +428,8 @@ describe('MindVault Task 6.4.2 — Final Shutdown & Lease Race Adversarial Suite
   });
 
   beforeEach(() => {
+    delete process.env.AUTHORIZED_WORKSPACE_ID;
+    delete process.env.AUTHORIZED_WORKSPACE_IDS;
     dbState.casResultOverride = null;
     dbState.queryRawResultOverride = null;
     mockRedis = {
@@ -992,6 +1025,12 @@ describe('MindVault Task 6.4.2 — Final Shutdown & Lease Race Adversarial Suite
   it('TC-15: next worker picking up deferred job resumes execution from lastCompletedChunkIndex + 1', async () => {
     const { docId, runId } = await createTestDoc(3);
 
+    const chunks = await prisma.documentChunk.findMany({
+      where: { documentId: docId },
+      orderBy: { chunkIndex: 'asc' },
+    });
+    const manifestHash = computeChunkManifestHash(docId, chunks);
+
     // Checkpoint recorded at chunk index 0
     await prisma.document.update({
       where: { id: docId },
@@ -999,9 +1038,10 @@ describe('MindVault Task 6.4.2 — Final Shutdown & Lease Race Adversarial Suite
         metadata: {
           extractionRunId: runId,
           graphStatus: 'QUEUED',
+          chunkManifestHash: manifestHash,
           graphCheckpoint: {
             extractionRunId: runId,
-            chunkManifestHash: 'hash_123',
+            chunkManifestHash: manifestHash,
             lastCompletedChunkIndex: 0,
             lastCompletedChunkId: 'chunk_0',
             processedChunksCount: 1,

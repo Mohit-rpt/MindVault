@@ -15,6 +15,13 @@ import {
   REFRESH_COOKIE_NAME,
 } from './auth.security.js';
 import { dbService } from '../../lib/db.js';
+import {
+  ForgotPasswordRequestSchema,
+  ResetPasswordRequestSchema,
+  VerifyEmailRequestSchema,
+  ResendVerificationRequestSchema,
+  DeleteAccountRequestSchema,
+} from './auth.schemas.js';
 
 export class AuthController {
   async register(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -216,6 +223,120 @@ export class AuthController {
       };
 
       res.status(200).json(response);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async forgotPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = ForgotPasswordRequestSchema.parse(req.body);
+      const result = await authService.requestPasswordReset(data.email);
+
+      res.status(200).json({
+        success: true,
+        data: result,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async resetPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = ResetPasswordRequestSchema.parse(req.body);
+      const result = await authService.resetPassword(data.token, data.newPassword);
+
+      // Invalidate refresh token cookie if client had one active
+      clearRefreshTokenCookie(res);
+
+      res.status(200).json({
+        success: true,
+        data: result,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async requestEmailVerification(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = ResendVerificationRequestSchema.parse(req.body);
+      const userId = req.user?.id;
+      const result = await authService.requestEmailVerification({
+        userId,
+        email: data.email,
+      });
+
+      res.status(200).json({
+        success: true,
+        data: result,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async verifyEmail(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = VerifyEmailRequestSchema.parse(req.body);
+      const result = await authService.verifyEmail(data.token);
+
+      res.status(200).json({
+        success: true,
+        data: result,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getVerificationStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        res.status(401).json({
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Not authenticated' },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+
+      const status = await authService.getEmailVerificationStatus(req.user.id);
+      res.status(200).json({
+        success: true,
+        data: status,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async deleteAccount(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        res.status(401).json({
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Not authenticated' },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+
+      const data = DeleteAccountRequestSchema.parse(req.body);
+      await authService.deleteAccount(req.user.id, data.password);
+      clearRefreshTokenCookie(res);
+
+      res.status(200).json({
+        success: true,
+        data: { message: 'Your account has been permanently deleted.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
     } catch (err) {
       next(err);
     }

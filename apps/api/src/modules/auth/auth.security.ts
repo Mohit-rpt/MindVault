@@ -83,16 +83,46 @@ export function getRefreshTokenExpiry(): Date {
 }
 
 /**
+ * Helper to build consistent cookie options for set and clear (§FIND-S37-06)
+ */
+export function getRefreshTokenCookieOptions() {
+  const isSecure =
+    env.COOKIE_SECURE !== undefined
+      ? env.COOKIE_SECURE
+      : env.NODE_ENV === 'production' || env.NODE_ENV === 'staging';
+
+  const sameSite =
+    env.COOKIE_SAME_SITE || (env.NODE_ENV === 'production' ? 'strict' : 'lax');
+
+  const options: {
+    httpOnly: boolean;
+    secure: boolean;
+    sameSite: 'lax' | 'strict' | 'none';
+    path: string;
+    domain?: string;
+  } = {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite,
+    path: '/api/auth',
+  };
+
+  if (env.COOKIE_DOMAIN && env.COOKIE_DOMAIN.trim().length > 0) {
+    options.domain = env.COOKIE_DOMAIN.trim();
+  }
+
+  return options;
+}
+
+/**
  * Set secure, HttpOnly, SameSite refresh token cookie
  */
 export function setRefreshTokenCookie(res: Response, token: string): void {
   const maxAgeMs = env.REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000;
+  const options = getRefreshTokenCookieOptions();
   res.cookie(REFRESH_COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: env.NODE_ENV === 'production' ? 'strict' : 'lax',
+    ...options,
     maxAge: maxAgeMs,
-    path: '/api/auth',
   });
 }
 
@@ -100,10 +130,40 @@ export function setRefreshTokenCookie(res: Response, token: string): void {
  * Clear refresh token cookie on logout or invalidation
  */
 export function clearRefreshTokenCookie(res: Response): void {
-  res.clearCookie(REFRESH_COOKIE_NAME, {
-    httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: env.NODE_ENV === 'production' ? 'strict' : 'lax',
-    path: '/api/auth',
-  });
+  const options = getRefreshTokenCookieOptions();
+  res.clearCookie(REFRESH_COOKIE_NAME, options);
 }
+
+/**
+ * Generate cryptographically secure random single-use lifecycle token
+ * (used for email verification and password reset)
+ */
+export function generateLifecycleToken(): string {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+/**
+ * Hash lifecycle token with SHA-256 before database storage
+ */
+export function hashLifecycleToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/**
+ * Calculate password reset token expiration (1 hour)
+ */
+export function getPasswordResetExpiry(): Date {
+  const expiry = new Date();
+  expiry.setHours(expiry.getHours() + 1);
+  return expiry;
+}
+
+/**
+ * Calculate email verification token expiration (24 hours)
+ */
+export function getEmailVerificationExpiry(): Date {
+  const expiry = new Date();
+  expiry.setHours(expiry.getHours() + 24);
+  return expiry;
+}
+

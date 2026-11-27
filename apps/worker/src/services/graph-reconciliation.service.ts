@@ -53,6 +53,14 @@ export interface GraphReconciliationSweepResult {
   errors: string[];
 }
 
+export interface ReconciliationDocumentRecord {
+  id: string;
+  workspaceId: string;
+  metadata: any;
+  checksum?: string | null;
+  chunkCount?: number | null;
+}
+
 export class GraphReconciliationService {
   private logger = new Logger('GraphReconciliationService');
   private isRunning = false;
@@ -154,10 +162,8 @@ export class GraphReconciliationService {
           );
 
           // Step 1: Scan candidate documents in QUEUED, PROCESSING, or with pendingDispatch
-          const candidates = await tx.$queryRaw<
-            Array<{ id: string; workspaceId: string; metadata: any }>
-          >`
-            SELECT id, "workspaceId", metadata
+          const candidates = await tx.$queryRaw<ReconciliationDocumentRecord[]>`
+            SELECT id, "workspaceId", metadata, checksum, "chunkCount"
             FROM "documents"
             WHERE (
               metadata->>'graphStatus' IN ('QUEUED', 'PROCESSING')
@@ -200,14 +206,12 @@ export class GraphReconciliationService {
    */
   private async reconcileCandidate(
     tx: Prisma.TransactionClient,
-    candidate: { id: string; workspaceId: string; metadata: any },
+    candidate: ReconciliationDocumentRecord,
     result: GraphReconciliationSweepResult,
   ): Promise<void> {
     // Step 1: Read Authoritative PostgreSQL State under FOR NO KEY UPDATE
-    const lockedRows = await tx.$queryRaw<
-      Array<{ id: string; workspaceId: string; metadata: any }>
-    >`
-      SELECT id, "workspaceId", metadata
+    const lockedRows = await tx.$queryRaw<ReconciliationDocumentRecord[]>`
+      SELECT id, "workspaceId", metadata, checksum, "chunkCount"
       FROM "documents"
       WHERE id = ${candidate.id} AND "workspaceId" = ${candidate.workspaceId}
       FOR NO KEY UPDATE;
@@ -261,14 +265,15 @@ export class GraphReconciliationService {
     // Step 3: Does chunkManifestHash match current chunks?
     const chunks = await tx.$queryRaw<Array<{ id: string; chunkIndex: number; content: string }>>`
       SELECT id, "chunkIndex", content
-      FROM "chunks"
-      WHERE "documentId" = ${doc.id}
+      FROM "document_chunks"
+      WHERE "documentId" = ${doc.id} AND "workspaceId" = ${doc.workspaceId}
       ORDER BY "chunkIndex" ASC;
     `;
 
     let manifestHash = metadata.chunkManifestHash as string | undefined;
     if (chunks.length > 0) {
-      const calculatedHash = computeChunkManifestHash(metadata.checksum || doc.id, chunks);
+      const checksumSource = doc.checksum || metadata.checksum || doc.id;
+      const calculatedHash = computeChunkManifestHash(checksumSource, chunks);
       if (manifestHash && manifestHash !== calculatedHash) {
         this.logger.warn(
           `Document ${doc.id} content manifest changed; invalidating checkpoint and restarting from chunk 0`,
@@ -318,7 +323,18 @@ export class GraphReconciliationService {
     // Step 4 & 5: Absolute PostgreSQL Receipt Authority
     const receipt = metadata.graphFinalizationReceipt;
     if (receipt) {
-      const isValidReceipt = validateFinalizationReceipt(receipt, extractionRunId, manifestHash);
+      const expectedChunkCount =
+        typeof doc.chunkCount === 'number'
+          ? doc.chunkCount
+          : typeof metadata.chunkCount === 'number'
+            ? metadata.chunkCount
+            : undefined;
+      const isValidReceipt = validateFinalizationReceipt(
+        receipt,
+        extractionRunId,
+        manifestHash,
+        expectedChunkCount,
+      );
 
       if (isValidReceipt) {
         this.logger.info(
@@ -617,7 +633,7 @@ export class GraphReconciliationService {
    */
   private async handleExhaustedOrStalledJob(
     tx: Prisma.TransactionClient,
-    doc: { id: string; workspaceId: string; metadata: any },
+    doc: ReconciliationDocumentRecord,
     job: any,
     currentAttempts: number,
     result: GraphReconciliationSweepResult,

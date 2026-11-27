@@ -6,6 +6,7 @@ import {
   ChatMessageRole,
   ChatMessageStatus,
   EmbeddingModelPolicy,
+  sanitizeAndBoundErrorMessage,
   type SearchVectorChunksOptions,
 } from '@mindvault/shared';
 
@@ -16,8 +17,28 @@ export interface UserRecord {
   name: string;
   email: string;
   passwordHash: string;
+  emailVerified?: boolean;
+  emailVerifiedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface PasswordResetTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface EmailVerificationTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
 }
 
 export interface WorkspaceRecord {
@@ -174,6 +195,33 @@ export interface IDatabaseService {
   revokeAllUserSessions(userId: string): Promise<void>;
   listActiveSessions(userId: string): Promise<SessionRecord[]>;
 
+  // User lifecycle and verification operations
+  createPasswordResetToken(data: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<PasswordResetTokenRecord>;
+  findPasswordResetToken(
+    tokenHash: string,
+  ): Promise<(PasswordResetTokenRecord & { user: UserRecord }) | null>;
+  consumePasswordResetToken(
+    tokenId: string,
+    userId: string,
+    newPasswordHash: string,
+  ): Promise<void>;
+
+  createEmailVerificationToken(data: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<EmailVerificationTokenRecord>;
+  findEmailVerificationToken(
+    tokenHash: string,
+  ): Promise<(EmailVerificationTokenRecord & { user: UserRecord }) | null>;
+  consumeEmailVerificationToken(tokenId: string, userId: string): Promise<void>;
+
+  deleteUserAccount(userId: string): Promise<void>;
+
   // Document operations (Phase 2)
   createDocument(data: {
     id?: string;
@@ -214,6 +262,30 @@ export interface IDatabaseService {
       metadata?: Record<string, unknown>;
     },
   ): Promise<DocumentRecord>;
+  markDocumentQueuedFromUploaded?(
+    id: string,
+    workspaceId: string,
+    queuedAtIso: string,
+    expectedIntentToken?: string,
+  ): Promise<DocumentRecord | null>;
+  markDocumentFailedFromUploaded?(
+    id: string,
+    workspaceId: string,
+    errorMessage: string,
+  ): Promise<DocumentRecord | null>;
+  markUploadAbortedAndRevokeIntent?(params: {
+    id: string;
+    workspaceId: string;
+    expectedIntentToken: string;
+    errorMessage: string;
+    abortedAtIso?: string;
+  }): Promise<{ aborted: boolean; document: DocumentRecord | null }>;
+  markUploadDispatchAmbiguous?(params: {
+    id: string;
+    workspaceId: string;
+    expectedIntentToken: string;
+    ambiguousAtIso: string;
+  }): Promise<DocumentRecord | null>;
   deleteDocument(id: string): Promise<void>;
 
   // Chunk operations (Phase 2)
@@ -596,6 +668,113 @@ export class PrismaDatabaseService implements IDatabaseService {
     });
   }
 
+  async createPasswordResetToken(data: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<PasswordResetTokenRecord> {
+    return prisma.passwordResetToken.create({ data });
+  }
+
+  async findPasswordResetToken(
+    tokenHash: string,
+  ): Promise<(PasswordResetTokenRecord & { user: UserRecord }) | null> {
+    const record = await prisma.passwordResetToken.findUnique({
+      where: { tokenHash },
+      include: { user: true },
+    });
+    return (record as unknown as (PasswordResetTokenRecord & { user: UserRecord })) || null;
+  }
+
+  async consumePasswordResetToken(
+    tokenId: string,
+    userId: string,
+    newPasswordHash: string,
+  ): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await tx.passwordResetToken.update({
+        where: { id: tokenId },
+        data: { usedAt: new Date() },
+      });
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash: newPasswordHash },
+      });
+      // Invalidate all existing sessions upon password reset
+      await tx.session.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    });
+  }
+
+  async createEmailVerificationToken(data: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<EmailVerificationTokenRecord> {
+    return prisma.emailVerificationToken.create({ data });
+  }
+
+  async findEmailVerificationToken(
+    tokenHash: string,
+  ): Promise<(EmailVerificationTokenRecord & { user: UserRecord }) | null> {
+    const record = await prisma.emailVerificationToken.findUnique({
+      where: { tokenHash },
+      include: { user: true },
+    });
+    return (record as unknown as (EmailVerificationTokenRecord & { user: UserRecord })) || null;
+  }
+
+  async consumeEmailVerificationToken(tokenId: string, userId: string): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await tx.emailVerificationToken.update({
+        where: { id: tokenId },
+        data: { usedAt: new Date() },
+      });
+      await tx.user.update({
+        where: { id: userId },
+        data: { emailVerified: true, emailVerifiedAt: new Date() },
+      });
+    });
+  }
+
+  async deleteUserAccount(userId: string): Promise<void> {
+    // 1. Guard against orphaned shared workspaces:
+    // Check if the user is OWNER of any workspace that contains other members.
+    const ownedWorkspaces = await prisma.workspaceMember.findMany({
+      where: { userId, role: 'OWNER' },
+      include: {
+        workspace: {
+          include: {
+            members: true,
+          },
+        },
+      },
+    });
+
+    for (const membership of ownedWorkspaces) {
+      if (membership.workspace.members.length > 1) {
+        const err = new Error(
+          `Cannot delete account: You are the owner of shared workspace "${membership.workspace.name}". Please transfer ownership to another member or delete the workspace first.`,
+        );
+        (err as any).statusCode = 400;
+        (err as any).code = 'CANNOT_DELETE_SHARED_WORKSPACE_OWNER';
+        throw err;
+      }
+    }
+
+    // 2. Perform deletion in transaction:
+    // Clean up personal sole-member workspaces and user record (cascading all dependencies)
+    await prisma.$transaction(async (tx) => {
+      for (const membership of ownedWorkspaces) {
+        await tx.workspace.delete({ where: { id: membership.workspaceId } });
+      }
+      await tx.user.delete({ where: { id: userId } });
+    });
+  }
+
+
   async createDocument(data: {
     id?: string;
     workspaceId: string;
@@ -721,6 +900,170 @@ export class PrismaDatabaseService implements IDatabaseService {
       },
     });
     return doc as unknown as DocumentRecord;
+  }
+
+  async markDocumentQueuedFromUploaded(
+    id: string,
+    workspaceId: string,
+    queuedAtIso: string,
+    expectedIntentToken?: string,
+  ): Promise<DocumentRecord | null> {
+    if (typeof expectedIntentToken === 'string' && expectedIntentToken.trim().length > 0) {
+      await prisma.$executeRaw`
+        UPDATE "documents"
+        SET
+          "status" = 'QUEUED'::"DocumentStatus",
+          "metadata" = jsonb_set(
+            jsonb_set(
+              COALESCE("metadata", '{}'::jsonb),
+              '{queuedAt}',
+              to_jsonb(${queuedAtIso}::text),
+              true
+            ),
+            '{dispatchIntent}',
+            COALESCE("metadata"->'dispatchIntent', '{}'::jsonb) || jsonb_build_object(
+              'intentToken', ${expectedIntentToken}::text,
+              'enqueuedAt', ${queuedAtIso}::text
+            ),
+            true
+          ),
+          "updatedAt" = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+        WHERE "id" = ${id}
+          AND "workspaceId" = ${workspaceId}
+          AND "status" = 'UPLOADED'::"DocumentStatus"
+          AND COALESCE("metadata"->>'uploadAborted', 'false') <> 'true'
+          AND ("metadata"->'dispatchIntent'->>'revokedAt') IS NULL
+          AND ("metadata"->'dispatchIntent'->>'intentToken') = ${expectedIntentToken};
+      `;
+    } else {
+      await prisma.$executeRaw`
+        UPDATE "documents"
+        SET
+          "status" = 'QUEUED'::"DocumentStatus",
+          "metadata" = jsonb_set(
+            COALESCE("metadata", '{}'::jsonb),
+            '{queuedAt}',
+            to_jsonb(${queuedAtIso}::text),
+            true
+          ),
+          "updatedAt" = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+        WHERE "id" = ${id}
+          AND "workspaceId" = ${workspaceId}
+          AND "status" = 'UPLOADED'::"DocumentStatus"
+          AND COALESCE("metadata"->>'uploadAborted', 'false') <> 'true'
+          AND ("metadata"->'dispatchIntent'->>'intentToken') IS NULL;
+      `;
+    }
+
+    const current = await prisma.document.findUnique({
+      where: { workspaceId_id: { workspaceId, id } },
+    });
+    return (current as unknown as DocumentRecord) || null;
+  }
+
+  async markDocumentFailedFromUploaded(
+    id: string,
+    workspaceId: string,
+    errorMessage: string,
+  ): Promise<DocumentRecord | null> {
+    const safeMsg = sanitizeAndBoundErrorMessage(errorMessage);
+    await prisma.$executeRaw`
+      UPDATE "documents"
+      SET
+        "status" = 'FAILED'::"DocumentStatus",
+        "errorMessage" = ${safeMsg},
+        "updatedAt" = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+      WHERE "id" = ${id}
+        AND "workspaceId" = ${workspaceId}
+        AND "status" = 'UPLOADED'::"DocumentStatus"
+        AND COALESCE("metadata"->>'uploadAborted', 'false') <> 'true';
+    `;
+
+    const current = await prisma.document.findUnique({
+      where: { workspaceId_id: { workspaceId, id } },
+    });
+    return (current as unknown as DocumentRecord) || null;
+  }
+
+  async markUploadAbortedAndRevokeIntent(params: {
+    id: string;
+    workspaceId: string;
+    expectedIntentToken: string;
+    errorMessage: string;
+    abortedAtIso?: string;
+  }): Promise<{ aborted: boolean; document: DocumentRecord | null }> {
+    const safeMsg = sanitizeAndBoundErrorMessage(params.errorMessage);
+    const abortedAtIso = params.abortedAtIso || new Date().toISOString();
+    const abortedToken = `aborted_${params.expectedIntentToken}`;
+
+    const updatedCount = await prisma.$executeRaw`
+      UPDATE "documents"
+      SET
+        "status" = 'FAILED'::"DocumentStatus",
+        "errorMessage" = ${safeMsg},
+        "metadata" = jsonb_set(
+          COALESCE("metadata", '{}'::jsonb) || jsonb_build_object(
+            'uploadAborted', true,
+            'uploadAbortedAt', ${abortedAtIso}::text
+          ),
+          '{dispatchIntent}',
+          COALESCE("metadata"->'dispatchIntent', '{}'::jsonb) || jsonb_build_object(
+            'intentToken', ${abortedToken}::text,
+            'revokedAt', ${abortedAtIso}::text
+          ),
+          true
+        ),
+        "updatedAt" = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+      WHERE "id" = ${params.id}
+        AND "workspaceId" = ${params.workspaceId}
+        AND "status" = 'UPLOADED'::"DocumentStatus"
+        AND COALESCE("metadata"->>'uploadAborted', 'false') <> 'true'
+        AND ("metadata"->'dispatchIntent'->>'enqueuedAt') IS NULL
+        AND ("metadata"->'dispatchIntent'->>'revokedAt') IS NULL
+        AND ("metadata"->'dispatchIntent'->>'intentToken') = ${params.expectedIntentToken};
+    `;
+
+    const current = await prisma.document.findUnique({
+      where: { workspaceId_id: { workspaceId: params.workspaceId, id: params.id } },
+    });
+
+    return {
+      aborted: Number(updatedCount) > 0,
+      document: (current as unknown as DocumentRecord) || null,
+    };
+  }
+
+  async markUploadDispatchAmbiguous(params: {
+    id: string;
+    workspaceId: string;
+    expectedIntentToken: string;
+    ambiguousAtIso: string;
+  }): Promise<DocumentRecord | null> {
+    await prisma.$executeRaw`
+      UPDATE "documents"
+      SET
+        "metadata" = jsonb_set(
+          COALESCE("metadata", '{}'::jsonb),
+          '{dispatchIntent}',
+          COALESCE("metadata"->'dispatchIntent', '{}'::jsonb) || jsonb_build_object(
+            'ambiguousEnqueueAt', ${params.ambiguousAtIso}::text
+          ),
+          true
+        ),
+        "updatedAt" = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+      WHERE "id" = ${params.id}
+        AND "workspaceId" = ${params.workspaceId}
+        AND "status" = 'UPLOADED'::"DocumentStatus"
+        AND COALESCE("metadata"->>'uploadAborted', 'false') <> 'true'
+        AND ("metadata"->'dispatchIntent'->>'enqueuedAt') IS NULL
+        AND ("metadata"->'dispatchIntent'->>'revokedAt') IS NULL
+        AND ("metadata"->'dispatchIntent'->>'intentToken') = ${params.expectedIntentToken};
+    `;
+
+    const current = await prisma.document.findUnique({
+      where: { workspaceId_id: { workspaceId: params.workspaceId, id: params.id } },
+    });
+    return (current as unknown as DocumentRecord) || null;
   }
 
   async deleteDocument(id: string): Promise<void> {
@@ -1132,6 +1475,8 @@ export class InMemoryDatabaseService implements IDatabaseService {
   public workspaces: Map<string, WorkspaceRecord> = new Map();
   public members: Map<string, WorkspaceMemberRecord> = new Map();
   public sessions: Map<string, SessionRecord> = new Map();
+  public passwordResetTokens: Map<string, PasswordResetTokenRecord> = new Map();
+  public emailVerificationTokens: Map<string, EmailVerificationTokenRecord> = new Map();
   public documents: Map<string, DocumentRecord> = new Map();
   public chunks: Map<string, DocumentChunkRecord> = new Map();
   public chatSessions: Map<string, ChatSessionRecord> = new Map();
@@ -1384,6 +1729,148 @@ export class InMemoryDatabaseService implements IDatabaseService {
     return result.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
+  async createPasswordResetToken(data: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<PasswordResetTokenRecord> {
+    const record: PasswordResetTokenRecord = {
+      id: `prt_${Math.random().toString(36).slice(2, 11)}`,
+      userId: data.userId,
+      tokenHash: data.tokenHash,
+      expiresAt: data.expiresAt,
+      usedAt: null,
+      createdAt: new Date(),
+    };
+    this.passwordResetTokens.set(record.id, record);
+    return record;
+  }
+
+  async findPasswordResetToken(
+    tokenHash: string,
+  ): Promise<(PasswordResetTokenRecord & { user: UserRecord }) | null> {
+    for (const token of this.passwordResetTokens.values()) {
+      if (token.tokenHash === tokenHash) {
+        const user = this.users.get(token.userId);
+        if (user) {
+          return { ...token, user };
+        }
+      }
+    }
+    return null;
+  }
+
+  async consumePasswordResetToken(
+    tokenId: string,
+    userId: string,
+    newPasswordHash: string,
+  ): Promise<void> {
+    const token = this.passwordResetTokens.get(tokenId);
+    if (token) {
+      this.passwordResetTokens.set(tokenId, { ...token, usedAt: new Date() });
+    }
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(userId, { ...user, passwordHash: newPasswordHash, updatedAt: new Date() });
+    }
+    await this.revokeAllUserSessions(userId);
+  }
+
+  async createEmailVerificationToken(data: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<EmailVerificationTokenRecord> {
+    const record: EmailVerificationTokenRecord = {
+      id: `evt_${Math.random().toString(36).slice(2, 11)}`,
+      userId: data.userId,
+      tokenHash: data.tokenHash,
+      expiresAt: data.expiresAt,
+      usedAt: null,
+      createdAt: new Date(),
+    };
+    this.emailVerificationTokens.set(record.id, record);
+    return record;
+  }
+
+  async findEmailVerificationToken(
+    tokenHash: string,
+  ): Promise<(EmailVerificationTokenRecord & { user: UserRecord }) | null> {
+    for (const token of this.emailVerificationTokens.values()) {
+      if (token.tokenHash === tokenHash) {
+        const user = this.users.get(token.userId);
+        if (user) {
+          return { ...token, user };
+        }
+      }
+    }
+    return null;
+  }
+
+  async consumeEmailVerificationToken(tokenId: string, userId: string): Promise<void> {
+    const token = this.emailVerificationTokens.get(tokenId);
+    if (token) {
+      this.emailVerificationTokens.set(tokenId, { ...token, usedAt: new Date() });
+    }
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(userId, {
+        ...user,
+        emailVerified: true,
+        emailVerifiedAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+  }
+
+  async deleteUserAccount(userId: string): Promise<void> {
+    // 1. Guard against shared workspace ownership:
+    for (const member of this.members.values()) {
+      if (member.userId === userId && member.role === 'OWNER') {
+        let count = 0;
+        for (const m of this.members.values()) {
+          if (m.workspaceId === member.workspaceId) count++;
+        }
+        if (count > 1) {
+          const ws = this.workspaces.get(member.workspaceId);
+          const err = new Error(
+            `Cannot delete account: You are the owner of shared workspace "${ws?.name || member.workspaceId}". Please transfer ownership to another member or delete the workspace first.`,
+          );
+          (err as any).statusCode = 400;
+          (err as any).code = 'CANNOT_DELETE_SHARED_WORKSPACE_OWNER';
+          throw err;
+        }
+      }
+    }
+
+    // 2. Delete owned sole-member workspaces
+    const ownedWsIds: string[] = [];
+    for (const member of this.members.values()) {
+      if (member.userId === userId && member.role === 'OWNER') {
+        ownedWsIds.push(member.workspaceId);
+      }
+    }
+
+    for (const wsId of ownedWsIds) {
+      await this.deleteWorkspace(wsId);
+    }
+
+    // 3. Delete user data & cascade
+    for (const [id, s] of this.sessions.entries()) {
+      if (s.userId === userId) this.sessions.delete(id);
+    }
+    for (const [id, t] of this.passwordResetTokens.entries()) {
+      if (t.userId === userId) this.passwordResetTokens.delete(id);
+    }
+    for (const [id, t] of this.emailVerificationTokens.entries()) {
+      if (t.userId === userId) this.emailVerificationTokens.delete(id);
+    }
+    for (const [key, m] of this.members.entries()) {
+      if (m.userId === userId) this.members.delete(key);
+    }
+    this.users.delete(userId);
+  }
+
   async createDocument(data: {
     id?: string;
     workspaceId: string;
@@ -1501,6 +1988,153 @@ export class InMemoryDatabaseService implements IDatabaseService {
       updatedAt: new Date(),
     };
     this.documents.set(id, updated);
+    return updated;
+  }
+
+  async markDocumentQueuedFromUploaded(
+    id: string,
+    workspaceId: string,
+    queuedAtIso: string,
+    expectedIntentToken?: string,
+  ): Promise<DocumentRecord | null> {
+    const doc = this.documents.get(id);
+    if (!doc || doc.workspaceId !== workspaceId) {
+      return null;
+    }
+    const meta = (doc.metadata || {}) as Record<string, any>;
+    const currentIntentToken = meta?.dispatchIntent?.intentToken;
+    const isAborted = meta?.uploadAborted === true || Boolean(meta?.dispatchIntent?.revokedAt);
+    const tokenMatches =
+      typeof expectedIntentToken === 'string' && expectedIntentToken.trim().length > 0
+        ? currentIntentToken === expectedIntentToken
+        : currentIntentToken === undefined || currentIntentToken === null;
+
+    if (doc.status !== 'UPLOADED' || isAborted || !tokenMatches) {
+      return doc;
+    }
+
+    const updatedMeta: Record<string, any> = {
+      ...meta,
+      queuedAt: queuedAtIso,
+    };
+    if (typeof expectedIntentToken === 'string' && expectedIntentToken.trim().length > 0) {
+      updatedMeta.dispatchIntent = {
+        ...(meta.dispatchIntent || {}),
+        intentToken: expectedIntentToken,
+        enqueuedAt: queuedAtIso,
+      };
+    }
+
+    const updated: DocumentRecord = {
+      ...doc,
+      status: 'QUEUED',
+      metadata: updatedMeta,
+      updatedAt: new Date(),
+    };
+    this.documents.set(id, updated);
+    return updated;
+  }
+
+  async markDocumentFailedFromUploaded(
+    id: string,
+    workspaceId: string,
+    errorMessage: string,
+  ): Promise<DocumentRecord | null> {
+    const doc = this.documents.get(id);
+    if (!doc || doc.workspaceId !== workspaceId) {
+      return null;
+    }
+    if (doc.status !== 'UPLOADED' || (doc.metadata as any)?.uploadAborted === true) {
+      return doc;
+    }
+    const updated: DocumentRecord = {
+      ...doc,
+      status: 'FAILED',
+      errorMessage: sanitizeAndBoundErrorMessage(errorMessage),
+      updatedAt: new Date(),
+    };
+    this.documents.set(id, updated);
+    return updated;
+  }
+
+  async markUploadAbortedAndRevokeIntent(params: {
+    id: string;
+    workspaceId: string;
+    expectedIntentToken: string;
+    errorMessage: string;
+    abortedAtIso?: string;
+  }): Promise<{ aborted: boolean; document: DocumentRecord | null }> {
+    const doc = this.documents.get(params.id);
+    if (!doc || doc.workspaceId !== params.workspaceId) {
+      return { aborted: false, document: null };
+    }
+    const meta = (doc.metadata || {}) as Record<string, any>;
+    const intent = meta.dispatchIntent || {};
+    if (
+      doc.status !== 'UPLOADED' ||
+      meta.uploadAborted === true ||
+      intent.enqueuedAt !== null && intent.enqueuedAt !== undefined ||
+      intent.revokedAt !== null && intent.revokedAt !== undefined ||
+      intent.intentToken !== params.expectedIntentToken
+    ) {
+      return { aborted: false, document: doc };
+    }
+
+    const abortedAtIso = params.abortedAtIso || new Date().toISOString();
+    const updated: DocumentRecord = {
+      ...doc,
+      status: 'FAILED',
+      errorMessage: sanitizeAndBoundErrorMessage(params.errorMessage),
+      metadata: {
+        ...meta,
+        uploadAborted: true,
+        uploadAbortedAt: abortedAtIso,
+        dispatchIntent: {
+          ...intent,
+          intentToken: `aborted_${params.expectedIntentToken}`,
+          revokedAt: abortedAtIso,
+        },
+      },
+      updatedAt: new Date(),
+    };
+    this.documents.set(params.id, updated);
+    return { aborted: true, document: updated };
+  }
+
+  async markUploadDispatchAmbiguous(params: {
+    id: string;
+    workspaceId: string;
+    expectedIntentToken: string;
+    ambiguousAtIso: string;
+  }): Promise<DocumentRecord | null> {
+    const doc = this.documents.get(params.id);
+    if (!doc || doc.workspaceId !== params.workspaceId) {
+      return null;
+    }
+    const meta = (doc.metadata || {}) as Record<string, any>;
+    const intent = meta.dispatchIntent || {};
+    if (
+      doc.status !== 'UPLOADED' ||
+      meta.uploadAborted === true ||
+      intent.enqueuedAt !== null && intent.enqueuedAt !== undefined ||
+      intent.revokedAt !== null && intent.revokedAt !== undefined ||
+      intent.intentToken !== params.expectedIntentToken
+    ) {
+      return doc;
+    }
+
+    const updated: DocumentRecord = {
+      ...doc,
+      metadata: {
+        ...meta,
+        dispatchIntent: {
+          ...intent,
+          ambiguousEnqueueAt: params.ambiguousAtIso,
+        },
+      },
+      updatedAt: new Date(),
+    };
+    this.documents.set(params.id, updated);
     return updated;
   }
 

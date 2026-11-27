@@ -28,6 +28,7 @@ export class MockLLMProvider implements LLMProvider {
   private streamDelayMs: number;
   private shouldFail: boolean;
   private failureMessage: string;
+  private customStreamChunks: LLMStreamChunk[] | null = null;
 
   constructor(options?: MockProviderOptions) {
     this.modelName = options?.modelName || 'mock-qwen-768';
@@ -39,6 +40,10 @@ export class MockLLMProvider implements LLMProvider {
 
   public setSimulatedResponse(response: string | null): void {
     this.defaultResponse = response;
+  }
+
+  public setCustomStreamChunks(chunks: LLMStreamChunk[] | null): void {
+    this.customStreamChunks = chunks;
   }
 
   public setStreamDelay(delayMs: number): void {
@@ -163,6 +168,16 @@ export class MockLLMProvider implements LLMProvider {
     }
 
     if (options?.signal?.aborted) {
+      return;
+    }
+
+    if (this.customStreamChunks) {
+      for (const chunk of this.customStreamChunks) {
+        if (options?.signal?.aborted) {
+          return;
+        }
+        yield chunk;
+      }
       return;
     }
 

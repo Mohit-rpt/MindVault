@@ -34,6 +34,7 @@ import {
   GeminiQuotaExhaustedError,
   GeminiServiceUnavailableError,
   GeminiInvalidRequestError,
+  ThinkingLevel,
 } from '../gemini-generation.provider.js';
 import type { LLMProvider } from '../../types.js';
 
@@ -1089,6 +1090,223 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
       expect(info.providerName).toBe('gemini');
       expect(info.model).toBe('gemini-2.5-flash');
       expect(info.maxContextTokens).toBe(1048576);
+    });
+  });
+
+  describe('22. Model-specific thinking configuration', () => {
+    it('defaults to ThinkingLevel.LOW for Gemini 3 family models', () => {
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        modelName: 'gemini-3.5-flash',
+      });
+      const config = provider.getThinkingConfigForModel('gemini-3.5-flash');
+      expect(config).toEqual({ thinkingLevel: ThinkingLevel.LOW });
+
+      const config38 = provider.getThinkingConfigForModel('gemini-3.8-flash');
+      expect(config38).toEqual({ thinkingLevel: ThinkingLevel.LOW });
+    });
+
+    it('defaults to thinkingBudget: 0 for Gemini 2.5 family models (excluding flash-lite)', () => {
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        modelName: 'gemini-2.5-flash',
+      });
+      const config = provider.getThinkingConfigForModel('gemini-2.5-flash');
+      expect(config).toEqual({ thinkingBudget: 0 });
+
+      const configPro = provider.getThinkingConfigForModel('gemini-2.5-pro');
+      expect(configPro).toEqual({ thinkingBudget: 0 });
+    });
+
+    it('returns undefined thinking configuration for flash-lite and older models', () => {
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        modelName: 'gemini-2.5-flash-lite',
+      });
+      expect(provider.getThinkingConfigForModel('gemini-2.5-flash-lite')).toBeUndefined();
+      expect(provider.getThinkingConfigForModel('gemini-1.5-flash')).toBeUndefined();
+      expect(provider.getThinkingConfigForModel('gemini-1.5-pro')).toBeUndefined();
+    });
+
+    it('allows caller options to override thinking config', () => {
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        modelName: 'gemini-3.5-flash',
+      });
+      const overridden = provider.getThinkingConfigForModel('gemini-3.5-flash', {
+        thinkingConfig: { thinkingLevel: 'high' },
+      });
+      expect(overridden).toEqual({ thinkingLevel: ThinkingLevel.HIGH });
+
+      const budgetOverridden = provider.getThinkingConfigForModel('gemini-2.5-flash', {
+        thinkingConfig: { thinkingBudget: 512 },
+      });
+      expect(budgetOverridden).toEqual({ thinkingBudget: 512 });
+    });
+
+    it('passes thinkingConfig to generateContent and generateContentStream', async () => {
+      const mockGenerateContent = vi.fn().mockResolvedValue({
+        text: 'Answer text',
+        candidates: [{ finishReason: 'STOP' }],
+      });
+      const mockGenerateContentStream = vi.fn().mockResolvedValue(
+        (async function* () {
+          yield { text: 'Answer chunk', candidates: [{ finishReason: 'STOP' }] };
+        })(),
+      );
+
+      const mockClient: any = {
+        models: {
+          generateContent: mockGenerateContent,
+          generateContentStream: mockGenerateContentStream,
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        modelName: 'gemini-3.5-flash',
+        client: mockClient,
+      });
+
+      await provider.generate('Test prompt');
+      expect(mockGenerateContent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          }),
+        }),
+      );
+
+      const stream = provider.generateStream('Test prompt');
+      for await (const _ of stream) {
+        // consume
+      }
+      expect(mockGenerateContentStream).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('23. Terminal chunk finishReason and usageMetadata propagation', () => {
+    it('preserves finishReason and usageMetadata in terminal chunk when stream ends cleanly', async () => {
+      async function* mockStream() {
+        yield {
+          text: 'Hello world',
+          candidates: [{ finishReason: 'STOP' }],
+          usageMetadata: {
+            promptTokenCount: 50,
+            candidatesTokenCount: 10,
+            totalTokenCount: 60,
+          },
+        };
+      }
+
+      const mockClient: any = {
+        models: {
+          generateContentStream: vi.fn().mockResolvedValue(mockStream()),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+      });
+
+      const chunks: any[] = [];
+      for await (const chunk of provider.generateStream('Hello')) {
+        chunks.push(chunk);
+      }
+
+      expect(chunks).toHaveLength(2);
+      expect(chunks[0]).toMatchObject({ text: 'Hello world', isFinished: false });
+      expect(chunks[1]).toMatchObject({
+        text: '',
+        isFinished: true,
+        finishReason: 'stop',
+        usageMetadata: {
+          promptTokenCount: 50,
+          candidatesTokenCount: 10,
+          totalTokenCount: 60,
+        },
+      });
+    });
+
+    it('propagates max_tokens finishReason and usageMetadata even when no text was generated', async () => {
+      async function* mockEmptyMaxTokensStream() {
+        yield {
+          candidates: [{ finishReason: 'MAX_TOKENS' }],
+          usageMetadata: {
+            promptTokenCount: 100,
+            candidatesTokenCount: 512,
+            thoughtsTokenCount: 512,
+            totalTokenCount: 612,
+          },
+        };
+      }
+
+      const mockClient: any = {
+        models: {
+          generateContentStream: vi.fn().mockResolvedValue(mockEmptyMaxTokensStream()),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+      });
+
+      const chunks: any[] = [];
+      for await (const chunk of provider.generateStream('Long thinking query')) {
+        chunks.push(chunk);
+      }
+
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]).toMatchObject({
+        text: '',
+        isFinished: true,
+        finishReason: 'max_tokens',
+        usageMetadata: {
+          promptTokenCount: 100,
+          candidatesTokenCount: 512,
+          thoughtsTokenCount: 512,
+          totalTokenCount: 612,
+        },
+      });
+    });
+
+    it('propagates safety block finishReason from promptFeedback', async () => {
+      async function* mockSafetyStream() {
+        yield {
+          promptFeedback: { blockReason: 'SAFETY' },
+        };
+      }
+
+      const mockClient: any = {
+        models: {
+          generateContentStream: vi.fn().mockResolvedValue(mockSafetyStream()),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+      });
+
+      const chunks: any[] = [];
+      for await (const chunk of provider.generateStream('Unsafe query')) {
+        chunks.push(chunk);
+      }
+
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]).toMatchObject({
+        text: '',
+        isFinished: true,
+        finishReason: 'safety',
+      });
     });
   });
 });

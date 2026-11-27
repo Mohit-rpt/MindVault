@@ -212,8 +212,29 @@ describe('Sprint 4: Document Storage Architecture Suite', () => {
 
   describe('4. Storage Factory', () => {
     it('defaults to LocalFileSystemStorageProvider when STORAGE_PROVIDER is local', () => {
+      expect(process.env.STORAGE_PROVIDER).toBe('local');
       const p = createDocumentStorage();
       expect(p).toBeInstanceOf(LocalFileSystemStorageProvider);
+    });
+
+    it('respects intentional per-test STORAGE_PROVIDER override without leaking across tests', () => {
+      const prevProvider = process.env.STORAGE_PROVIDER;
+      process.env.STORAGE_PROVIDER = 's3';
+      try {
+        const p = createDocumentStorage({
+          bucket: 'test-override-bucket',
+          accessKeyId: 'test-key',
+          secretAccessKey: 'test-secret',
+        });
+        expect(p).toBeInstanceOf(S3CompatibleStorageProvider);
+      } finally {
+        if (prevProvider === undefined) {
+          delete process.env.STORAGE_PROVIDER;
+        } else {
+          process.env.STORAGE_PROVIDER = prevProvider;
+        }
+      }
+      expect(createDocumentStorage()).toBeInstanceOf(LocalFileSystemStorageProvider);
     });
   });
 });

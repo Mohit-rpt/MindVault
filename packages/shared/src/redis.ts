@@ -203,6 +203,8 @@ export function sanitizeErrorMessage(msg?: string): string {
       // Redact embedded Redis URLs with passwords
       .replace(/(rediss?:\/\/[^:]+:)[^@]+(@[^\s"']+)/gi, '$1[REDACTED]$2')
       .replace(/(rediss?:\/\/)[^@\s"']+(@[^\s"']+)/gi, '$1[REDACTED]$2')
+      // Redact Postgres URL passwords
+      .replace(/(postgres(?:ql)?:\/\/[^:\s@/]+:)[^@\s/]+(@[^\s"']+)/gi, '$1[REDACTED]$2')
       // Redact secret query params and key-value pairs
       .replace(
         /(password|secret|key|token|api_key|apikey|authorization)=([^&\s"']+)/gi,
@@ -213,6 +215,34 @@ export function sanitizeErrorMessage(msg?: string): string {
       // Redact raw password assignments in connection errors
       .replace(/(AUTH\s+(?:\S+\s+)?)\S+/gi, '$1[REDACTED]')
   );
+}
+
+function stripControlCharacters(input: string): string {
+  let out = '';
+  let inControl = false;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      if (!inControl) {
+        out += ' ';
+        inControl = true;
+      }
+    } else {
+      out += input[i];
+      inControl = false;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sanitizes secrets/credentials and truncates persisted DB error messages to a bounded length.
+ */
+export function sanitizeAndBoundErrorMessage(msg?: string, maxLength = 500): string {
+  const sanitized = stripControlCharacters(sanitizeErrorMessage(msg)).trim();
+  if (!sanitized) return 'Internal processing error';
+  if (sanitized.length <= maxLength) return sanitized;
+  return `${sanitized.slice(0, Math.max(0, maxLength - 3))}...`;
 }
 
 /**

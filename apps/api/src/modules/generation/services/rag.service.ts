@@ -168,18 +168,35 @@ export class RAGService {
       // 3. Stream Tokens from Active Provider
       const provider = LLMProviderFactory.getProvider();
       let accumulatedAnswer = '';
+      let terminalFinishReason: string | undefined;
+      let terminalUsageMetadata:
+        | {
+            promptTokenCount?: number;
+            candidatesTokenCount?: number;
+            thoughtsTokenCount?: number;
+            totalTokenCount?: number;
+          }
+        | undefined;
       const genStart = performance.now();
 
       const stream = provider.generateStream(prompt, {
         systemPrompt,
         temperature: request.generation?.temperature ?? 0.2,
         maxTokens: request.generation?.maxOutputTokens ?? 1024,
+        thinkingConfig: request.generation?.thinkingConfig,
         signal: abortSignal,
       });
 
       for await (const chunk of stream) {
         if (abortSignal?.aborted) {
           throw new Error('CLIENT_ABORTED');
+        }
+
+        if (chunk.finishReason) {
+          terminalFinishReason = chunk.finishReason;
+        }
+        if (chunk.usageMetadata) {
+          terminalUsageMetadata = chunk.usageMetadata;
         }
 
         if (chunk.text) {
@@ -192,6 +209,35 @@ export class RAGService {
         throw new Error('CLIENT_ABORTED');
       }
 
+      if (accumulatedAnswer.trim().length === 0) {
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            event: 'GENERATION_FAILURE',
+            provider: provider.providerName,
+            model: provider.modelName,
+            finishReason: terminalFinishReason ?? 'UNKNOWN',
+            visibleTextLength: 0,
+            usageMetadata: terminalUsageMetadata,
+          }),
+        );
+
+        const reasonUpper = terminalFinishReason?.toUpperCase();
+        let message = 'Model produced an empty generation response.';
+        if (reasonUpper === 'MAX_TOKENS') {
+          message =
+            'Generation reached maximum output token limit before producing an answer. (Reason: MAX_TOKENS)';
+        } else if (reasonUpper === 'SAFETY') {
+          message = 'Generation was blocked by content safety filters. (Reason: SAFETY)';
+        } else if (reasonUpper === 'RECITATION') {
+          message = 'Generation was blocked by recitation policy. (Reason: RECITATION)';
+        } else if (terminalFinishReason && reasonUpper !== 'STOP') {
+          message = `Model produced an empty generation response. (Reason: ${terminalFinishReason})`;
+        }
+
+        throw new Error(message);
+      }
+
       const generationDurationMs = Math.round((performance.now() - genStart) * 100) / 100;
 
       // 4. Citation & Grounding Validation at Stream Completion
@@ -202,7 +248,7 @@ export class RAGService {
       const totalMs = Math.round((performance.now() - totalStart) * 100) / 100;
       yield {
         type: 'done',
-        finishReason: 'stop',
+        finishReason: terminalFinishReason ?? 'stop',
         metadata: {
           totalMs,
           generationDurationMs,

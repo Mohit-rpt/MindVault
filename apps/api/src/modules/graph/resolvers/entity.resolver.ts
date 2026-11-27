@@ -363,16 +363,18 @@ export class EntityResolver {
       // Do NOT register generic stop-words as aliases
       if (GENERIC_ALIAS_BLOCKLIST.has(normalizedAlias)) continue;
 
-      try {
-        await this.graphRepo.createAlias({
-          workspaceId,
-          entityId,
-          alias: alias.trim(),
-          normalizedAlias,
-          aliasType: 'SYNONYM',
-        });
-      } catch {
-        // Ignored: If alias already exists or collides, do not fail entity resolution
+      const result = await this.graphRepo.upsertAlias({
+        workspaceId,
+        entityId,
+        alias: alias.trim(),
+        normalizedAlias,
+        aliasType: 'SYNONYM',
+      });
+
+      if (result.status === 'CONFLICT_DIFFERENT_ENTITY') {
+        console.warn(
+          `[EntityResolver] Cross-entity alias conflict on "${normalizedAlias}" in workspace ${workspaceId}: existing owner is ${result.alias.entityId}, attempted by ${entityId}. Existing ownership preserved.`,
+        );
       }
     }
   }

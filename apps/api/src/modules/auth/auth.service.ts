@@ -13,7 +13,13 @@ import {
   generateRefreshToken,
   hashRefreshToken,
   getRefreshTokenExpiry,
+  generateLifecycleToken,
+  hashLifecycleToken,
+  getPasswordResetExpiry,
+  getEmailVerificationExpiry,
 } from './auth.security.js';
+import { env } from '../../config/env.js';
+import type { EmailVerificationStatusDto } from './auth.schemas.js';
 
 export class AuthService {
   async register(data: RegisterRequest): Promise<{
@@ -274,6 +280,165 @@ export class AuthService {
     }
 
     await dbService.revokeSession(sessionId);
+  }
+
+  async requestPasswordReset(email: string): Promise<{
+    success: boolean;
+    message: string;
+    debugToken?: string;
+  }> {
+    const normalizedEmail = email.toLowerCase().trim();
+    const user = await dbService.findUserByEmail(normalizedEmail);
+
+    // Anti-enumeration defense: always return the same generic message even if user does not exist
+    if (!user) {
+      return {
+        success: true,
+        message: 'If an account with that email exists, password reset instructions have been sent.',
+      };
+    }
+
+    const token = generateLifecycleToken();
+    const tokenHash = hashLifecycleToken(token);
+    const expiresAt = getPasswordResetExpiry();
+
+    await dbService.createPasswordResetToken({
+      userId: user.id,
+      tokenHash,
+      expiresAt,
+    });
+
+    if (env.NODE_ENV !== 'production') {
+      console.log(`[MINDVAULT_AUTH_SIMULATED_EMAIL] Password reset link for ${user.email}: token=${token}`);
+    }
+
+    return {
+      success: true,
+      message: 'If an account with that email exists, password reset instructions have been sent.',
+      debugToken: env.NODE_ENV !== 'production' ? token : undefined,
+    };
+  }
+
+  async resetPassword(token: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    const tokenHash = hashLifecycleToken(token);
+    const record = await dbService.findPasswordResetToken(tokenHash);
+
+    if (!record || record.usedAt !== null || record.expiresAt.getTime() <= Date.now()) {
+      const error = new Error('Password reset token is invalid, expired, or has already been used');
+      (error as unknown as { statusCode: number; code: string }).statusCode = 400;
+      (error as unknown as { statusCode: number; code: string }).code = 'INVALID_OR_EXPIRED_TOKEN';
+      throw error;
+    }
+
+    const newPasswordHash = await hashPassword(newPassword);
+    await dbService.consumePasswordResetToken(record.id, record.userId, newPasswordHash);
+
+    return {
+      success: true,
+      message: 'Your password has been successfully reset. Please log in with your new password.',
+    };
+  }
+
+  async requestEmailVerification(params: {
+    userId?: string;
+    email?: string;
+  }): Promise<{ success: boolean; message: string; debugToken?: string }> {
+    let user = null;
+    if (params.userId) {
+      user = await dbService.findUserById(params.userId);
+    } else if (params.email) {
+      user = await dbService.findUserByEmail(params.email.toLowerCase().trim());
+    }
+
+    // Anti-enumeration defense
+    if (!user) {
+      return {
+        success: true,
+        message: 'If an account with that email exists, verification instructions have been sent.',
+      };
+    }
+
+    if (user.emailVerified) {
+      return {
+        success: true,
+        message: 'This email address is already verified.',
+      };
+    }
+
+    const token = generateLifecycleToken();
+    const tokenHash = hashLifecycleToken(token);
+    const expiresAt = getEmailVerificationExpiry();
+
+    await dbService.createEmailVerificationToken({
+      userId: user.id,
+      tokenHash,
+      expiresAt,
+    });
+
+    if (env.NODE_ENV !== 'production') {
+      console.log(`[MINDVAULT_AUTH_SIMULATED_EMAIL] Verification link for ${user.email}: token=${token}`);
+    }
+
+    return {
+      success: true,
+      message: 'Verification email has been sent. Please check your inbox.',
+      debugToken: env.NODE_ENV !== 'production' ? token : undefined,
+    };
+  }
+
+  async verifyEmail(token: string): Promise<{ success: boolean; message: string }> {
+    const tokenHash = hashLifecycleToken(token);
+    const record = await dbService.findEmailVerificationToken(tokenHash);
+
+    if (!record || record.usedAt !== null || record.expiresAt.getTime() <= Date.now()) {
+      const error = new Error('Email verification token is invalid, expired, or has already been used');
+      (error as unknown as { statusCode: number; code: string }).statusCode = 400;
+      (error as unknown as { statusCode: number; code: string }).code = 'INVALID_OR_EXPIRED_TOKEN';
+      throw error;
+    }
+
+    await dbService.consumeEmailVerificationToken(record.id, record.userId);
+
+    return {
+      success: true,
+      message: 'Your email address has been verified successfully.',
+    };
+  }
+
+  async getEmailVerificationStatus(userId: string): Promise<EmailVerificationStatusDto> {
+    const user = await dbService.findUserById(userId);
+    if (!user) {
+      const error = new Error('User not found');
+      (error as unknown as { statusCode: number; code: string }).statusCode = 404;
+      (error as unknown as { statusCode: number; code: string }).code = 'USER_NOT_FOUND';
+      throw error;
+    }
+
+    return {
+      email: user.email,
+      isVerified: Boolean(user.emailVerified),
+      verifiedAt: user.emailVerifiedAt ? user.emailVerifiedAt.toISOString() : null,
+    };
+  }
+
+  async deleteAccount(userId: string, passwordConfirmation: string): Promise<void> {
+    const user = await dbService.findUserById(userId);
+    if (!user) {
+      const error = new Error('User not found');
+      (error as unknown as { statusCode: number; code: string }).statusCode = 404;
+      (error as unknown as { statusCode: number; code: string }).code = 'USER_NOT_FOUND';
+      throw error;
+    }
+
+    const isValid = await verifyPassword(passwordConfirmation, user.passwordHash);
+    if (!isValid) {
+      const error = new Error('Incorrect password confirmation. Account deletion rejected.');
+      (error as unknown as { statusCode: number; code: string }).statusCode = 401;
+      (error as unknown as { statusCode: number; code: string }).code = 'INVALID_CREDENTIALS';
+      throw error;
+    }
+
+    await dbService.deleteUserAccount(userId);
   }
 }
 

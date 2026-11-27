@@ -39,7 +39,7 @@ async function runMigration() {
   let alreadyMigrated = 0;
   let migratedCount = 0;
   let failedCount = 0;
-  let skippedCount = 0;
+  const skippedCount = 0;
 
   for (const doc of documents) {
     const isHierarchical =

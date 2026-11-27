@@ -294,11 +294,51 @@ export interface ChunkItem {
   metadata?: Record<string, unknown>;
 }
 
+export interface GenerateEmbeddingsOptions {
+  signal?: AbortSignal;
+}
+
 export interface EmbeddingProvider {
   readonly modelName: string;
   readonly dimension: number;
   generateEmbedding(text: string): Promise<number[]>;
-  generateEmbeddings(texts: string[]): Promise<number[][]>;
+  generateEmbeddings(texts: string[], options?: GenerateEmbeddingsOptions): Promise<number[][]>;
+}
+
+export interface IngestionJobOwner {
+  workspaceId: string;
+  queueName: string;
+  jobId: string;
+}
+
+export interface LeaseDeferralState {
+  count: number;
+  firstDeferredAtMs: number;
+  blockedByOwner?: IngestionJobOwner;
+}
+
+export interface IngestionDispatchIntent {
+  intentToken: string;
+  jobId: string;
+  queueName: string;
+  createdAt: string;
+  enqueuedAt: string | null;
+  revokedAt?: string | null;
+  ambiguousEnqueueAt?: string | null;
+}
+
+export interface IngestionRoutingAuthority {
+  capability: 'local' | 'cloud';
+  queueName: string;
+  routingEpoch: number;
+  updatedAt?: string;
+}
+
+export interface IngestionReconcilerClaim {
+  token: string;
+  ownerId: string;
+  claimedAt: string;
+  expiresAt: string;
 }
 
 export interface ProcessDocumentJobPayload {
@@ -307,7 +347,29 @@ export interface ProcessDocumentJobPayload {
   userId: string;
   capability?: 'local' | 'cloud';
   requiresLocal?: boolean;
+  dispatchIntentToken?: string;
+  routingEpoch?: number;
+  _rerouteCount?: number;
+  _leaseDeferral?: LeaseDeferralState;
 }
+
+export function isValidRoutingEpoch(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Number.isSafeInteger(value) &&
+    value >= 1
+  );
+}
+
+export function isValidDispatchIntentToken(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    !value.startsWith('aborted_')
+  );
+}
+
 
 // ---------------------------------------------------------------------------
 // Phase 3: Retrieval Engine, Hybrid Search & Intelligence Schemas & Contracts
@@ -493,6 +555,12 @@ export const RAGGenerationOptionsSchema = z.object({
   temperature: z.coerce.number().min(0).max(2).default(0.2),
   maxOutputTokens: z.coerce.number().int().min(50).max(4096).default(1024),
   model: z.string().optional(),
+  thinkingConfig: z
+    .object({
+      thinkingBudget: z.number().int().min(0).optional(),
+      thinkingLevel: z.string().optional(),
+    })
+    .optional(),
 });
 export type RAGGenerationOptions = z.infer<typeof RAGGenerationOptionsSchema>;
 
@@ -549,6 +617,10 @@ export interface LLMGenerateOptions {
   timeoutMs?: number;
   systemPrompt?: string;
   stopSequences?: string[];
+  thinkingConfig?: {
+    thinkingBudget?: number;
+    thinkingLevel?: string;
+  };
   image?: {
     mimeType: string;
     data: string;
@@ -568,6 +640,12 @@ export interface LLMStreamChunk {
   text: string;
   isFinished: boolean;
   finishReason?: string;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
+    totalTokenCount?: number;
+  };
 }
 
 export interface LLMProvider {
@@ -1081,6 +1159,16 @@ export function toBullQueueName(queueName: string): string {
   if (!queueName) return queueName;
   return queueName.replace(/:/g, '--');
 }
+
+export const DOCUMENT_QUEUE_DEFAULT_JOB_OPTIONS = {
+  attempts: 3,
+  backoff: {
+    type: 'exponential' as const,
+    delay: 1000,
+  },
+  removeOnComplete: true,
+  removeOnFail: false,
+} as const;
 
 export const GRAPH_QUEUE_DEFAULT_JOB_OPTIONS = {
   attempts: 3,

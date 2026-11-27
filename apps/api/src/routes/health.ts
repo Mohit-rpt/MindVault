@@ -59,7 +59,9 @@ async function performDbCheck() {
   try {
     const dbStart = performance.now();
     let timerSettled = false;
-    const queryPromise = prisma.$queryRaw`SELECT 1`.catch((err: any) => {
+    // Probe PostgreSQL schema integrity: verify connectivity AND required auth columns.
+    // If connected to wrong database or unmigrated schema, this immediately detects drift.
+    const queryPromise = prisma.$queryRaw`SELECT id, "emailVerified" FROM users LIMIT 1`.catch((err: any) => {
       // Safely handle late rejection without unhandled promise warnings
       if (timerSettled) return null;
       throw err;
@@ -78,7 +80,7 @@ async function performDbCheck() {
     dbMessage = 'Connected to PostgreSQL';
   } catch (err) {
     dbStatus = 'unhealthy';
-    dbMessage = err instanceof Error ? err.message : 'Database connectivity check failed';
+    dbMessage = err instanceof Error ? sanitizeErrorMessage(err.message) : 'Database connectivity check failed';
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
@@ -130,6 +132,22 @@ async function performRedisCheck() {
   return { redisStatus, redisLatencyMs, redisMessage };
 }
 
+/**
+ * Verifies whether incoming request has provided a valid internal diagnostics token
+ */
+export function isDiagnosticsAuthorized(req: Request): boolean {
+  const token = process.env.INTERNAL_DIAGNOSTICS_TOKEN || env.INTERNAL_DIAGNOSTICS_TOKEN;
+  if (!token || token.trim().length === 0) return false;
+  const authHeader = req.headers['authorization'];
+  const diagHeader = req.headers['x-diagnostics-token'];
+  const diagQuery = typeof req.query.token === 'string' ? req.query.token : undefined;
+  return Boolean(
+    (diagHeader && diagHeader === token) ||
+      (diagQuery && diagQuery === token) ||
+      (authHeader && authHeader === `Bearer ${token}`),
+  );
+}
+
 // Liveness probe – always returns 200.
 healthRouter.get('/live', (_req: Request, res: Response) => {
   res.status(200).json({ status: 'alive' });
@@ -147,6 +165,103 @@ healthRouter.get('/ready', async (_req: Request, res: Response) => {
   } else {
     res.status(503).json({ status: 'not_ready' });
   }
+});
+
+// Dependency Diagnostics probe (§FIND-S37-05)
+// Public view: sanitized dependency status (zero credentials or internal hostnames)
+// Authorized view: latency measurements, governance state, and memory metrics
+healthRouter.get('/diagnostics', async (req: Request, res: Response) => {
+  const [dbResult, redisResult] = await Promise.all([
+    performDbCheck(),
+    performRedisCheck(),
+  ]);
+
+  const isHealthy = dbResult.dbStatus === 'healthy' && redisResult.redisStatus === 'healthy';
+  const overallStatus = isHealthy ? 'healthy' : 'degraded';
+  const uptime = Math.floor(process.uptime());
+  const timestamp = new Date().toISOString();
+
+  const isAuthorized = isDiagnosticsAuthorized(req);
+
+  if (!isAuthorized) {
+    // Sanitized public telemetry view: zero hostnames, zero internal IPs, zero stack traces
+    res.status(200).json({
+      status: overallStatus,
+      service: 'mindvault-api',
+      version: '1.0.0',
+      timestamp,
+      uptime,
+      dependencies: {
+        database: {
+          status: dbResult.dbStatus,
+        },
+        redis: {
+          status: redisResult.redisStatus,
+        },
+      },
+    });
+    return;
+  }
+
+  // Authorized telemetry view
+  const memory = process.memoryUsage();
+  let workerSummary: { status: string; lastHeartbeatAt?: string; concurrency?: number } = {
+    status: 'offline',
+  };
+
+  try {
+    const client = getRedisHealthClient();
+    if (client) {
+      const raw = await client.get('mindvault:worker:heartbeat');
+      if (raw) {
+        const data = JSON.parse(raw);
+        workerSummary = {
+          status: data.status || 'online',
+          lastHeartbeatAt: data.lastHeartbeatAt,
+          concurrency: data.concurrency,
+        };
+      }
+    }
+  } catch {
+    workerSummary = { status: 'unknown' };
+  }
+
+  res.status(200).json({
+    status: overallStatus,
+    service: 'mindvault-api',
+    version: '1.0.0',
+    timestamp,
+    uptime,
+    process: {
+      pid: process.pid,
+      nodeVersion: process.version,
+      memory: {
+        rssMb: Math.round((memory.rss / 1024 / 1024) * 100) / 100,
+        heapTotalMb: Math.round((memory.heapTotal / 1024 / 1024) * 100) / 100,
+        heapUsedMb: Math.round((memory.heapUsed / 1024 / 1024) * 100) / 100,
+      },
+    },
+    dependencies: {
+      database: {
+        status: dbResult.dbStatus,
+        latencyMs: dbResult.dbLatencyMs,
+        message: dbResult.dbMessage,
+      },
+      redis: {
+        status: redisResult.redisStatus,
+        latencyMs: redisResult.redisLatencyMs,
+        message: redisResult.redisMessage,
+      },
+    },
+    governance: {
+      rateLimitFailClosed: env.RATE_LIMIT_FAIL_CLOSED,
+      trustProxy: env.TRUST_PROXY,
+      cookieDomainConfigured: Boolean(env.COOKIE_DOMAIN),
+      cookieSameSite: env.COOKIE_SAME_SITE,
+      cookieSecure: env.COOKIE_SECURE ?? (env.NODE_ENV === 'production' || env.NODE_ENV === 'staging'),
+    },
+    worker: workerSummary,
+  });
 });
 
 // Legacy health endpoint – preserves exact previous response behavior and status calculation.
@@ -219,17 +334,7 @@ healthRouter.get('/worker', async (req: Request, res: Response) => {
 
     const data = JSON.parse(raw);
 
-    // Check for authorized diagnostics token (§SEC-03)
-    const token = process.env.INTERNAL_DIAGNOSTICS_TOKEN || env.INTERNAL_DIAGNOSTICS_TOKEN;
-    const authHeader = req.headers['authorization'];
-    const diagHeader = req.headers['x-diagnostics-token'];
-    const diagQuery = typeof req.query.token === 'string' ? req.query.token : undefined;
-    const isAuthorized = Boolean(
-      token &&
-        ((diagHeader && diagHeader === token) ||
-          (diagQuery && diagQuery === token) ||
-          (authHeader && authHeader === `Bearer ${token}`)),
-    );
+    const isAuthorized = isDiagnosticsAuthorized(req);
 
     if (isAuthorized) {
       res.status(200).json({
@@ -284,17 +389,7 @@ healthRouter.get('/companion', async (req: Request, res: Response) => {
 
     const data = JSON.parse(raw);
 
-    // Check for authorized diagnostics token (§SEC-03)
-    const token = process.env.INTERNAL_DIAGNOSTICS_TOKEN || env.INTERNAL_DIAGNOSTICS_TOKEN;
-    const authHeader = req.headers['authorization'];
-    const diagHeader = req.headers['x-diagnostics-token'];
-    const diagQuery = typeof req.query.token === 'string' ? req.query.token : undefined;
-    const isAuthorized = Boolean(
-      token &&
-        ((diagHeader && diagHeader === token) ||
-          (diagQuery && diagQuery === token) ||
-          (authHeader && authHeader === `Bearer ${token}`)),
-    );
+    const isAuthorized = isDiagnosticsAuthorized(req);
 
     if (isAuthorized) {
       res.status(200).json({

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { EmbeddingProvider } from '@mindvault/shared';
+import type { EmbeddingProvider, GenerateEmbeddingsOptions } from '@mindvault/shared';
 
 export class MockEmbeddingProvider implements EmbeddingProvider {
   public readonly providerName = 'mock';
@@ -20,8 +20,19 @@ export class MockEmbeddingProvider implements EmbeddingProvider {
     return this.createDeterministicVector(text);
   }
 
-  public async generateEmbeddings(texts: string[]): Promise<number[][]> {
-    return texts.map((t) => this.createDeterministicVector(t));
+  public async generateEmbeddings(
+    texts: string[],
+    options?: GenerateEmbeddingsOptions,
+  ): Promise<number[][]> {
+    if (options?.signal?.aborted) {
+      throw new Error('Embedding generation aborted by caller signal');
+    }
+    return texts.map((t) => {
+      if (options?.signal?.aborted) {
+        throw new Error('Embedding generation aborted by caller signal');
+      }
+      return this.createDeterministicVector(t);
+    });
   }
 
   public async embedText(text: string): Promise<number[]> {

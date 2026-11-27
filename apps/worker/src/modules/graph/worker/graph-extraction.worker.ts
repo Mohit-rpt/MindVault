@@ -15,6 +15,8 @@ import type {
   GraphExtractionJobPayload,
   GraphChunkCheckpoint,
   PendingDispatch,
+  GraphFinalizationReceipt,
+  GraphTerminalStatus,
 } from '@mindvault/shared';
 import {
   GRAPH_EXTRACTION_QUEUE_NAME,
@@ -51,6 +53,7 @@ export class GraphExtractionWorker {
   private isShuttingDown = false;
   private standbyMode = false;
   private startPromise: Promise<void> | null = null;
+  private stopPromise: Promise<void> | null = null;
   private registeringWorkspaces: Map<string, Promise<void>> = new Map();
   private isDiscovering = false;
   private redisClient: Redis | null = null;
@@ -121,7 +124,11 @@ export class GraphExtractionWorker {
     return this.standbyMode;
   }
 
-  public async resolveWorkspaces(options?: { workspaceIds?: string[] }): Promise<string[]> {
+  public async resolveWorkspaces(options?: {
+    workspaceIds?: string[];
+    enableDiscoveryTimer?: boolean;
+    skipWorkspaceValidation?: boolean;
+  }): Promise<string[]> {
     if (options?.workspaceIds) {
       if (options.workspaceIds.length > 0) {
         const filtered = options.workspaceIds
@@ -170,12 +177,31 @@ export class GraphExtractionWorker {
       }
     }
 
-    if (multiIds.length > 0) {
-      return multiIds;
-    }
-
-    if (singleId) {
-      return [singleId];
+    const configuredTargetIds = multiIds.length > 0 ? multiIds : singleId ? [singleId] : [];
+    if (configuredTargetIds.length > 0) {
+      if (!options?.skipWorkspaceValidation) {
+        const { prisma } = await import('../../../lib/prisma.js');
+        if (prisma.workspace?.findMany) {
+          const found = await prisma.workspace.findMany({
+            where: { id: { in: configuredTargetIds } },
+            select: { id: true },
+          });
+          const foundSet = new Set(found.map((w: any) => w.id));
+          for (const targetId of configuredTargetIds) {
+            if (!foundSet.has(targetId)) {
+              if (singleId && targetId === singleId && multiIds.length === 0) {
+                throw new Error(
+                  `Configured AUTHORIZED_WORKSPACE_ID "${targetId}" does not exist in the database.`,
+                );
+              }
+              throw new Error(
+                `Configured workspace "${targetId}" in AUTHORIZED_WORKSPACE_IDS does not exist in the database.`,
+              );
+            }
+          }
+        }
+      }
+      return configuredTargetIds;
     }
 
     if (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') {
@@ -408,6 +434,7 @@ export class GraphExtractionWorker {
     forceLiveBullMQ?: boolean;
     workspaceIds?: string[];
     enableDiscoveryTimer?: boolean;
+    skipWorkspaceValidation?: boolean;
   }): Promise<void> {
     if (this.isOperational()) return;
     if (this.startPromise) return this.startPromise;
@@ -526,68 +553,80 @@ export class GraphExtractionWorker {
    * 2. Signal active jobs to cooperatively defer at chunk boundaries (or 8s LLM budget).
    * 3. Close BullMQ worker.
    */
-  public async stop(): Promise<void> {
+  public stop(signal?: string): Promise<void> {
     if (!this.isRunning && !this.redisClient && this.workers.length === 0 && !this.discoveryIntervalTimer && !this.standbyMode) {
-      return;
+      return Promise.resolve();
     }
-    this.logger.info('🛑 Stopping GraphExtractionWorker, initiating cooperative deferral...');
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+
     this.isShuttingDown = true;
+    this.stopPromise = (async () => {
+      this.logger.info(
+        `🛑 Stopping GraphExtractionWorker${signal ? ` [Signal: ${signal}]` : ''}, initiating cooperative deferral...`,
+      );
 
-    if (this.discoveryIntervalTimer) {
-      clearInterval(this.discoveryIntervalTimer);
-      this.discoveryIntervalTimer = null;
-    }
+      if (this.discoveryIntervalTimer) {
+        clearInterval(this.discoveryIntervalTimer);
+        this.discoveryIntervalTimer = null;
+      }
 
-    const allWorkers = this.workers.length > 0 ? this.workers : this.worker ? [this.worker] : [];
-    if (allWorkers.length > 0) {
-      for (const w of allWorkers) {
-        try {
-          await w.pause(true);
-        } catch (e: any) {
-          this.logger.warn(`Error pausing graph worker: ${e.message}`);
+      const allWorkers = this.workers.length > 0 ? this.workers : this.worker ? [this.worker] : [];
+      if (allWorkers.length > 0) {
+        for (const w of allWorkers) {
+          try {
+            await w.pause(true);
+          } catch (e: any) {
+            this.logger.warn(`Error pausing graph worker: ${e.message}`);
+          }
         }
+        this.logger.info('Paused GraphExtractionWorker polling');
       }
-      this.logger.info('Paused GraphExtractionWorker polling');
-    }
 
-    // Trigger cooperative 8s cancellation budget on all active in-flight chunks
-    for (const [jobId, entry] of this.activeJobs.entries()) {
-      this.logger.info(`Arming 8-second chunk completion budget for active job ${jobId}`);
-      entry.timeoutId = setTimeout(() => {
-        this.logger.warn(`Chunk budget expired (8s) for job ${jobId}; aborting in-flight LLM call`);
-        entry.abortController.abort();
-      }, 8000);
-    }
+      // Trigger cooperative 8s cancellation budget on all active in-flight chunks
+      for (const [jobId, entry] of this.activeJobs.entries()) {
+        this.logger.info(`Arming 8-second chunk completion budget for active job ${jobId}`);
+        entry.timeoutId = setTimeout(() => {
+          this.logger.warn(`Chunk budget expired (8s) for job ${jobId}; aborting in-flight LLM call`);
+          entry.abortController.abort();
+        }, 8000);
+      }
 
-    if (allWorkers.length > 0) {
-      for (const w of allWorkers) {
-        try {
-          await w.close(false);
-        } catch (e: any) {
-          this.logger.warn(`Error closing BullMQ graph worker: ${e.message}`);
+      if (allWorkers.length > 0) {
+        for (const w of allWorkers) {
+          try {
+            await w.close(false);
+          } catch (e: any) {
+            this.logger.warn(`Error closing BullMQ graph worker: ${e.message}`);
+          }
         }
+        this.workers = [];
+        this.workersByQueue.clear();
+        this.registeredWorkspaces.clear();
+        this.restrictedWorkspaces = null;
+        this.worker = null;
       }
-      this.workers = [];
-      this.workersByQueue.clear();
-      this.registeredWorkspaces.clear();
-      this.restrictedWorkspaces = null;
-      this.worker = null;
-    }
 
-    if (this.redisClient) {
-      try {
-        await this.redisClient.quit();
-      } catch {
-        this.redisClient.disconnect();
+      if (this.redisClient) {
+        try {
+          await this.redisClient.quit();
+        } catch {
+          this.redisClient.disconnect();
+        }
+        this.redisClient = null;
       }
-      this.redisClient = null;
-    }
 
-    this.isRunning = false;
-    this.standbyMode = false;
-    this.startPromise = null;
-    this.registeringWorkspaces.clear();
-    this.logger.info('✅ GraphExtractionWorker stopped cleanly');
+      this.isRunning = false;
+      this.standbyMode = false;
+      this.startPromise = null;
+      this.registeringWorkspaces.clear();
+      this.logger.info(`✅ GraphExtractionWorker stopped cleanly${signal ? ` [Signal: ${signal}]` : ''}`);
+    })().finally(() => {
+      this.stopPromise = null;
+    });
+
+    return this.stopPromise;
   }
 
   public getIsShuttingDown(): boolean {
@@ -614,16 +653,34 @@ export class GraphExtractionWorker {
     }
 
     // Worker Capability Routing (§OPS-01)
-    const requiresLocal = (job.data as any).requiresLocal || job.data.capability === 'local';
-    if (process.env.WORKER_TYPE === 'cloud' && requiresLocal) {
+    const effectiveWorkerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
+    const requiresLocal = Boolean((job.data as any).requiresLocal || job.data.capability === 'local');
+    const rerouteHopCount = Number((job.data as any)._rerouteHopCount || 0);
+    const MAX_REROUTE_HOPS = 3;
+
+    if (effectiveWorkerType === 'cloud' && requiresLocal) {
+      if (rerouteHopCount >= MAX_REROUTE_HOPS) {
+        this.logger.error(
+          `Routing loop detected for graph job ${job.id}: hop count (${rerouteHopCount}) exceeded maximum limit (${MAX_REROUTE_HOPS}). Terminating to prevent Redis cycle.`,
+        );
+        throw new Error(
+          `Routing loop detected: graph job ${job.id} exceeded maximum reroute limit (${MAX_REROUTE_HOPS})`,
+        );
+      }
       const targetQueueName = getGraphQueueName(workspaceId, 'local');
       this.logger.warn(
         `Graph job ${job.id} requires local execution but was received by cloud worker. Re-routing safely to '${targetQueueName}'.`,
       );
+      const reroutedPayload = {
+        ...job.data,
+        capability: 'local' as const,
+        requiresLocal: true,
+        _rerouteHopCount: rerouteHopCount + 1,
+      };
       if (options?.rerouteQueueOverride) {
         await options.rerouteQueueOverride.add(
           job.name,
-          { ...job.data, capability: 'local', requiresLocal: true },
+          reroutedPayload,
           {
             jobId: job.id,
             ...GRAPH_QUEUE_DEFAULT_JOB_OPTIONS,
@@ -640,7 +697,7 @@ export class GraphExtractionWorker {
         const targetQ = new Queue(toBullQueueName(targetQueueName), { connection: conn as any });
         await targetQ.add(
           job.name,
-          { ...job.data, capability: 'local', requiresLocal: true },
+          reroutedPayload,
           {
             jobId: job.id,
             ...GRAPH_QUEUE_DEFAULT_JOB_OPTIONS,
@@ -655,16 +712,30 @@ export class GraphExtractionWorker {
     }
 
     if (
-      process.env.WORKER_TYPE === 'local' &&
+      effectiveWorkerType === 'local' &&
       job.data.capability === 'cloud' &&
-      !(job.data as any).requiresLocal
+      !requiresLocal
     ) {
+      if (rerouteHopCount >= MAX_REROUTE_HOPS) {
+        this.logger.error(
+          `Routing loop detected for graph job ${job.id}: hop count (${rerouteHopCount}) exceeded maximum limit (${MAX_REROUTE_HOPS}). Terminating to prevent Redis cycle.`,
+        );
+        throw new Error(
+          `Routing loop detected: graph job ${job.id} exceeded maximum reroute limit (${MAX_REROUTE_HOPS})`,
+        );
+      }
       const targetQueueName = getGraphQueueName(workspaceId, 'cloud');
       this.logger.warn(
         `Graph job ${job.id} has cloud capability but was received by local worker. Re-routing safely to '${targetQueueName}'.`,
       );
+      const reroutedPayload = {
+        ...job.data,
+        capability: 'cloud' as const,
+        requiresLocal: false,
+        _rerouteHopCount: rerouteHopCount + 1,
+      };
       if (options?.rerouteQueueOverride) {
-        await options.rerouteQueueOverride.add(job.name, job.data, {
+        await options.rerouteQueueOverride.add(job.name, reroutedPayload, {
           jobId: job.id,
           ...GRAPH_QUEUE_DEFAULT_JOB_OPTIONS,
         });
@@ -677,7 +748,7 @@ export class GraphExtractionWorker {
         const { Queue } = await import('bullmq');
         const conn = parseRedisUrl(env.REDIS_URL, 'producer');
         const targetQ = new Queue(toBullQueueName(targetQueueName), { connection: conn as any });
-        await targetQ.add(job.name, job.data, {
+        await targetQ.add(job.name, reroutedPayload, {
           jobId: job.id,
           ...GRAPH_QUEUE_DEFAULT_JOB_OPTIONS,
         });
@@ -692,11 +763,25 @@ export class GraphExtractionWorker {
     // Tenant Isolation Boundary Check (§ARC-01)
     const authorizedWorkspaceId = process.env.AUTHORIZED_WORKSPACE_ID;
     if (authorizedWorkspaceId && authorizedWorkspaceId !== workspaceId) {
-      const capability = requiresLocal ? 'local' : job.data.capability || 'local';
+      if (rerouteHopCount >= MAX_REROUTE_HOPS) {
+        this.logger.error(
+          `Routing loop detected for foreign graph job ${job.id}: hop count (${rerouteHopCount}) exceeded maximum limit (${MAX_REROUTE_HOPS}). Terminating to prevent Redis cycle.`,
+        );
+        throw new Error(
+          `Routing loop detected: graph job ${job.id} exceeded maximum reroute limit (${MAX_REROUTE_HOPS})`,
+        );
+      }
+      const capability = requiresLocal ? 'local' : (job.data.capability || 'cloud');
       const targetQueueName = getGraphQueueName(workspaceId, capability);
       this.logger.warn(
         `Graph job for workspace ${workspaceId} was received by worker authorized only for ${authorizedWorkspaceId}. Re-routing safely to '${targetQueueName}'.`,
       );
+      const reroutedPayload = {
+        ...job.data,
+        capability,
+        requiresLocal,
+        _rerouteHopCount: rerouteHopCount + 1,
+      };
       if (options?.rerouteQueueOverride) {
         await options.rerouteQueueOverride.add(job.name, job.data, {
           jobId: job.id,
@@ -711,7 +796,7 @@ export class GraphExtractionWorker {
         const { Queue } = await import('bullmq');
         const conn = parseRedisUrl(env.REDIS_URL, 'producer');
         const targetQ = new Queue(toBullQueueName(targetQueueName), { connection: conn as any });
-        await targetQ.add(job.name, job.data, {
+        await targetQ.add(job.name, reroutedPayload, {
           jobId: job.id,
           ...GRAPH_QUEUE_DEFAULT_JOB_OPTIONS,
         });
@@ -994,8 +1079,8 @@ export class GraphExtractionWorker {
       if (checkpoint && checkpoint.extractionRunId === extractionRunId) {
         const isManifestMatch =
           checkpoint.chunkManifestHash === currentManifestHash ||
-          checkpoint.chunkManifestHash === metadata.chunkManifestHash ||
-          (!metadata.chunkManifestHash && checkpoint.chunkManifestHash === 'hash_123');
+          (Boolean(metadata.chunkManifestHash) &&
+            checkpoint.chunkManifestHash === metadata.chunkManifestHash);
 
         if (isManifestMatch) {
           startIndex = checkpoint.lastCompletedChunkIndex + 1;
@@ -1073,7 +1158,7 @@ export class GraphExtractionWorker {
             };
             activeCheckpoint = updatedCheckpoint;
 
-            await prisma.$executeRaw`
+            const rowsUpdated = await prisma.$executeRaw`
               UPDATE "documents"
               SET metadata = jsonb_set(
                 jsonb_set(
@@ -1091,8 +1176,18 @@ export class GraphExtractionWorker {
               WHERE id = ${documentId}
                 AND metadata->>'extractionRunId' = ${extractionRunId}
                 AND metadata->>'graphWorkerToken' = ${workerToken}
-                AND metadata->>'graphStatus' = 'PROCESSING';
+                AND (metadata->>'graphLeaseGeneration')::bigint = ${currentGeneration}::bigint
+                AND (metadata->>'graphStatus' = 'PROCESSING' OR metadata->>'graphStatus' = 'QUEUED')
+                AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
             `;
+
+            if (rowsUpdated === 0) {
+              isFenced = true;
+              this.logger.warn(
+                `Worker fenced during fallback checkpoint update on chunk ${chunk.id}. Ceasing writes.`,
+              );
+              break;
+            }
           } else if ((result as any)?.updatedCheckpoint) {
             const cp: GraphChunkCheckpoint = (result as any).updatedCheckpoint;
             activeCheckpoint = cp;
@@ -1156,7 +1251,7 @@ export class GraphExtractionWorker {
           };
           activeCheckpoint = updatedCheckpoint;
 
-          await prisma.$executeRaw`
+          const rowsUpdated = await prisma.$executeRaw`
             UPDATE "documents"
             SET metadata = jsonb_set(
               jsonb_set(
@@ -1174,8 +1269,18 @@ export class GraphExtractionWorker {
             WHERE id = ${documentId}
               AND metadata->>'extractionRunId' = ${extractionRunId}
               AND metadata->>'graphWorkerToken' = ${workerToken}
-              AND metadata->>'graphStatus' = 'PROCESSING';
+              AND (metadata->>'graphLeaseGeneration')::bigint = ${currentGeneration}::bigint
+              AND (metadata->>'graphStatus' = 'PROCESSING' OR metadata->>'graphStatus' = 'QUEUED')
+              AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
           `;
+
+          if (rowsUpdated === 0) {
+            isFenced = true;
+            this.logger.warn(
+              `Worker fenced during permanent error checkpoint update on chunk ${chunk.id}. Ceasing writes.`,
+            );
+            break;
+          }
         }
       }
 
@@ -1257,78 +1362,20 @@ export class GraphExtractionWorker {
           chunkManifestHash: currentManifestHash,
         });
 
-        const receiptJson = JSON.stringify(receipt);
+        const finalResult = await this.finalizeTerminalStatus({
+          workspaceId,
+          documentId,
+          extractionRunId,
+          workerToken,
+          currentGeneration,
+          terminalStatus,
+          receipt,
+        });
 
-        const finalResult =
-          terminalStatus === 'PARTIAL'
-            ? await prisma.$executeRaw`
-                UPDATE "documents"
-                SET metadata = jsonb_set(
-                  jsonb_set(
-                    jsonb_set(
-                      metadata,
-                      '{graphStatus}',
-                      '"PARTIAL"'
-                    ),
-                    '{graphFinalizationReceipt}',
-                    ${receiptJson}::jsonb
-                  ),
-                  '{graphWorkerToken}',
-                  'null'::jsonb
-                )
-                WHERE id = ${documentId}
-                  AND metadata->>'extractionRunId' = ${extractionRunId}
-                  AND metadata->>'graphWorkerToken' = ${workerToken}
-                  AND metadata->>'graphStatus' = 'PROCESSING'
-                  AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
-              `
-            : terminalStatus === 'FAILED'
-              ? await prisma.$executeRaw`
-                UPDATE "documents"
-                SET metadata = jsonb_set(
-                  jsonb_set(
-                    jsonb_set(
-                      metadata,
-                      '{graphStatus}',
-                      '"FAILED"'
-                    ),
-                    '{graphFinalizationReceipt}',
-                    ${receiptJson}::jsonb
-                  ),
-                  '{graphWorkerToken}',
-                  'null'::jsonb
-                )
-                WHERE id = ${documentId}
-                  AND metadata->>'extractionRunId' = ${extractionRunId}
-                  AND metadata->>'graphWorkerToken' = ${workerToken}
-                  AND metadata->>'graphStatus' = 'PROCESSING'
-                  AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
-              `
-              : await prisma.$executeRaw`
-                UPDATE "documents"
-                SET metadata = jsonb_set(
-                  jsonb_set(
-                    jsonb_set(
-                      metadata,
-                      '{graphStatus}',
-                      '"COMPLETED"'
-                    ),
-                    '{graphFinalizationReceipt}',
-                    ${receiptJson}::jsonb
-                  ),
-                  '{graphWorkerToken}',
-                  'null'::jsonb
-                )
-                WHERE id = ${documentId}
-                  AND metadata->>'extractionRunId' = ${extractionRunId}
-                  AND metadata->>'graphWorkerToken' = ${workerToken}
-                  AND metadata->>'graphStatus' = 'PROCESSING'
-                  AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
-              `;
-
-        if (finalResult === 0) {
+        if (!finalResult.finalized) {
+          isFenced = true;
           this.logger.warn(
-            `Finalization CAS returned 0 rows for document ${documentId}; worker was fenced before receipt commit.`,
+            `Finalization CAS returned 0 rows for document ${documentId}; worker was fenced before receipt commit (reason=${finalResult.reason}).`,
           );
         } else {
           this.logger.info(
@@ -1336,9 +1383,14 @@ export class GraphExtractionWorker {
           );
         }
         await heartbeatManager.terminate();
+        if (finalResult.finalized) {
+          return receipt;
+        }
+        return;
       } else {
         // Worker was fenced or stopped without completion
         await heartbeatManager.terminate();
+        return;
       }
     } catch (err: any) {
       if (
@@ -1383,6 +1435,176 @@ export class GraphExtractionWorker {
       }
       this.activeJobs.delete(job.id || documentId);
     }
+  }
+
+  /**
+   * Commits the final terminal status and durable GraphFinalizationReceipt
+   * under a database-enforced transaction with Tier 1 FOR NO KEY UPDATE row lock
+   * and 4-point pre-commit lease validation CAS (including monotonic lease generation).
+   */
+  public async finalizeTerminalStatus(params: {
+    workspaceId: string;
+    documentId: string;
+    extractionRunId: string;
+    workerToken: string;
+    currentGeneration: bigint | number;
+    terminalStatus: GraphTerminalStatus;
+    receipt: GraphFinalizationReceipt;
+  }): Promise<{ finalized: boolean; reason?: string }> {
+    const {
+      workspaceId,
+      documentId,
+      extractionRunId,
+      workerToken,
+      currentGeneration,
+      terminalStatus,
+      receipt,
+    } = params;
+
+    const receiptJson = JSON.stringify(receipt);
+    const genBigInt = BigInt(currentGeneration);
+
+    return await prisma.$transaction(
+      async (tx) => {
+        // 1. Tier 1 Document Row Lock: SELECT id FROM "documents" WHERE id = ... FOR NO KEY UPDATE
+        const lockedRows = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id
+          FROM "documents"
+          WHERE id = ${documentId}
+          FOR NO KEY UPDATE;
+        `;
+
+        if (!lockedRows || lockedRows.length === 0) {
+          return { finalized: false, reason: 'DOCUMENT_NOT_FOUND' };
+        }
+
+        // 2. Pre-Commit Lease Validation & Finalization CAS Statement:
+        //    Enforces 4-point verification against real-time database wall-clock time (clock_timestamp())
+        //    immediately before commit.
+        const rowsUpdated =
+          terminalStatus === 'PARTIAL'
+            ? await tx.$executeRaw`
+                UPDATE "documents"
+                SET metadata = jsonb_set(
+                  jsonb_set(
+                    jsonb_set(
+                      jsonb_set(
+                        jsonb_set(
+                          jsonb_set(
+                            metadata,
+                            '{graphStatus}',
+                            '"PARTIAL"'
+                          ),
+                          '{graphFinalizationReceipt}',
+                          ${receiptJson}::jsonb
+                        ),
+                        '{pendingDispatch}',
+                        'null'::jsonb
+                      ),
+                      '{graphWorkerToken}',
+                      'null'::jsonb
+                    ),
+                    '{graphLeaseExpiresAt}',
+                    'null'::jsonb
+                  ),
+                  '{graphHeartbeatAt}',
+                  'null'::jsonb
+                ),
+                "updatedAt" = clock_timestamp()
+                WHERE id = ${documentId}
+                  AND metadata->>'extractionRunId' = ${extractionRunId}
+                  AND metadata->>'graphWorkerToken' = ${workerToken}
+                  AND (metadata->>'graphLeaseGeneration')::bigint = ${genBigInt}::bigint
+                  AND "workspaceId" = ${workspaceId}
+                  AND (metadata->>'graphStatus' = 'PROCESSING' OR metadata->>'graphStatus' = 'QUEUED')
+                  AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
+              `
+            : terminalStatus === 'FAILED'
+              ? await tx.$executeRaw`
+                UPDATE "documents"
+                SET metadata = jsonb_set(
+                  jsonb_set(
+                    jsonb_set(
+                      jsonb_set(
+                        jsonb_set(
+                          jsonb_set(
+                            metadata,
+                            '{graphStatus}',
+                            '"FAILED"'
+                          ),
+                          '{graphFinalizationReceipt}',
+                          ${receiptJson}::jsonb
+                        ),
+                        '{pendingDispatch}',
+                        'null'::jsonb
+                      ),
+                      '{graphWorkerToken}',
+                      'null'::jsonb
+                    ),
+                    '{graphLeaseExpiresAt}',
+                    'null'::jsonb
+                  ),
+                  '{graphHeartbeatAt}',
+                  'null'::jsonb
+                ),
+                "updatedAt" = clock_timestamp()
+                WHERE id = ${documentId}
+                  AND metadata->>'extractionRunId' = ${extractionRunId}
+                  AND metadata->>'graphWorkerToken' = ${workerToken}
+                  AND (metadata->>'graphLeaseGeneration')::bigint = ${genBigInt}::bigint
+                  AND "workspaceId" = ${workspaceId}
+                  AND (metadata->>'graphStatus' = 'PROCESSING' OR metadata->>'graphStatus' = 'QUEUED')
+                  AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
+              `
+              : await tx.$executeRaw`
+                UPDATE "documents"
+                SET metadata = jsonb_set(
+                  jsonb_set(
+                    jsonb_set(
+                      jsonb_set(
+                        jsonb_set(
+                          jsonb_set(
+                            metadata,
+                            '{graphStatus}',
+                            '"COMPLETED"'
+                          ),
+                          '{graphFinalizationReceipt}',
+                          ${receiptJson}::jsonb
+                        ),
+                        '{pendingDispatch}',
+                        'null'::jsonb
+                      ),
+                      '{graphWorkerToken}',
+                      'null'::jsonb
+                    ),
+                    '{graphLeaseExpiresAt}',
+                    'null'::jsonb
+                  ),
+                  '{graphHeartbeatAt}',
+                  'null'::jsonb
+                ),
+                "updatedAt" = clock_timestamp()
+                WHERE id = ${documentId}
+                  AND metadata->>'extractionRunId' = ${extractionRunId}
+                  AND metadata->>'graphWorkerToken' = ${workerToken}
+                  AND (metadata->>'graphLeaseGeneration')::bigint = ${genBigInt}::bigint
+                  AND "workspaceId" = ${workspaceId}
+                  AND (metadata->>'graphStatus' = 'PROCESSING' OR metadata->>'graphStatus' = 'QUEUED')
+                  AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
+              `;
+
+        if (rowsUpdated === 0) {
+          return { finalized: false, reason: 'FENCED_OR_EXPIRED' };
+        }
+
+        return { finalized: true };
+      },
+      {
+        maxWait: 5000,
+        timeout: 10000,
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+      },
+    );
   }
 
   private async recordPendingDispatchForRecovery(

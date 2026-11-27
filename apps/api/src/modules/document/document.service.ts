@@ -6,7 +6,19 @@ import type {
   DocumentStatus,
   DocumentStatusDto,
   DocumentStorageProvider,
+  IngestionDispatchIntent,
+  IngestionRoutingAuthority,
   PaginatedResponse,
+  PayloadIdentityExpectation,
+  QueueJobInspectionResult,
+} from '@mindvault/shared';
+import {
+  doesJobMatchPayloadIdentity,
+  getDocumentQueueName,
+  isValidDispatchIntentToken,
+  isValidRoutingEpoch,
+  sanitizeErrorMessage,
+  toBullQueueName,
 } from '@mindvault/shared';
 import { LocalFileSystemStorageProvider, defaultStorageProvider } from './document.storage.js';
 import type { IDatabaseService, DocumentRecord } from '../../lib/db.js';
@@ -14,6 +26,30 @@ import { dbService } from '../../lib/db.js';
 import { documentQueue, type IDocumentQueue } from './document.queue.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { quotaService } from '../../services/quota.service.js';
+
+function isDefinitePreEnqueueFailure(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as any).code || (err as any).cause?.code || '').toUpperCase();
+  if (
+    code === 'QUEUE_UNAVAILABLE' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ENETUNREACH'
+  ) {
+    return true;
+  }
+
+  const msg = String((err as any).message || '').toLowerCase();
+  return (
+    msg.includes('queue is unavailable') ||
+    msg.includes('econnrefused') ||
+    msg.includes('enotfound') ||
+    msg.includes('ehostunreach') ||
+    msg.includes('enetunreach')
+  );
+}
 
 export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
 
@@ -126,7 +162,30 @@ export class DocumentService {
       throw storageErr;
     }
 
-    // 8. Create Document Record with UPLOADED status
+    // 8. Create Document Record with UPLOADED status + durable Phase C dispatchIntent & routingAuthority
+    const requiresLocal = Boolean((params as any).requiresLocal ?? false);
+    const capability: 'local' | 'cloud' = requiresLocal ? 'local' : 'cloud';
+    const targetQueueName = toBullQueueName(getDocumentQueueName(workspaceId, capability));
+    const intentToken = crypto.randomUUID();
+    const initialRoutingEpoch = 1;
+    const nowIso = new Date().toISOString();
+    const jobId = `proc_${documentId}`;
+
+    const dispatchIntent: IngestionDispatchIntent = {
+      intentToken,
+      jobId,
+      queueName: targetQueueName,
+      createdAt: nowIso,
+      enqueuedAt: null,
+    };
+
+    const routingAuthority: IngestionRoutingAuthority = {
+      capability,
+      queueName: targetQueueName,
+      routingEpoch: initialRoutingEpoch,
+      updatedAt: nowIso,
+    };
+
     let docRecord: DocumentRecord;
     try {
       docRecord = await this.db.createDocument({
@@ -142,7 +201,11 @@ export class DocumentService {
         status: 'UPLOADED',
         metadata: {
           originalMimeType: params.mimeType,
-          uploadedAt: new Date().toISOString(),
+          uploadedAt: nowIso,
+          capability,
+          requiresLocal,
+          dispatchIntent,
+          routingAuthority,
           ...(process.env.STORE_BASE64_IN_METADATA === 'true'
             ? { rawContentBase64: buffer.toString('base64') }
             : {}),
@@ -158,40 +221,219 @@ export class DocumentService {
       throw dbErr;
     }
 
-    // 9. Coordinate BullMQ job enqueue with capability routing (defaulting to cloud queue)
-    const requiresLocal = (params as any).requiresLocal ?? false;
+    // 9. Coordinate BullMQ job enqueue with capability routing, dispatchIntentToken & routingEpoch
+    const expectedT1: PayloadIdentityExpectation = {
+      documentId: docRecord.id,
+      workspaceId,
+      dispatchIntentToken: intentToken,
+      routingEpoch: initialRoutingEpoch,
+      expectedQueueName: targetQueueName,
+    };
+
     try {
       await this.queue.enqueue({
         documentId: docRecord.id,
         workspaceId,
         userId: uploadedById,
-        capability: requiresLocal ? 'local' : 'cloud',
+        capability,
         requiresLocal,
+        dispatchIntentToken: intentToken,
+        routingEpoch: initialRoutingEpoch,
       });
       await quotaReservation.commit();
     } catch (queueErr) {
-      await quotaReservation.release();
-      try {
-        await this.db.updateDocument(docRecord.id, {
-          status: 'FAILED',
-          errorMessage: 'Failed to enqueue processing job in queue broker',
-        });
-      } catch {
-        // Non-blocking
+      const inspection: QueueJobInspectionResult =
+        typeof this.queue.inspectJob === 'function'
+          ? await this.queue.inspectJob(workspaceId, docRecord.id, capability, expectedT1)
+          : {
+              status: isDefinitePreEnqueueFailure(queueErr) ? 'absent' : 'unreachable',
+              runnable: false,
+              matchesIntent: false,
+            };
+
+      // Branch 1: A runnable job exists in Redis -> disambiguate Cases A, B, and C
+      if (inspection.status === 'present' && inspection.runnable) {
+        if (inspection.matchesIntent) {
+          // Case A: Exact T1, epoch 1, matching target queue ACK loss recovery
+          await quotaReservation.commit();
+          const recoveredAtIso = new Date().toISOString();
+          if (typeof this.db.markDocumentQueuedFromUploaded === 'function') {
+            const updated = await this.db.markDocumentQueuedFromUploaded(
+              docRecord.id,
+              workspaceId,
+              recoveredAtIso,
+              intentToken,
+            );
+            if (updated) {
+              docRecord = updated;
+            }
+          }
+          return this.mapToDto(docRecord);
+        }
+
+        // Case B vs Case C: Inspect authoritative PostgreSQL state before acting
+        const latestDoc = await this.db.findDocumentById(docRecord.id);
+        const latestMeta = (latestDoc?.metadata || {}) as Record<string, any>;
+        const latestIntent = latestMeta?.dispatchIntent;
+        const latestAuth = latestMeta?.routingAuthority;
+        const isAuthoritativeSuperseded =
+          Boolean(latestDoc) &&
+          latestDoc!.workspaceId === workspaceId &&
+          latestDoc!.status !== 'FAILED' &&
+          latestMeta?.uploadAborted !== true &&
+          isValidDispatchIntentToken(latestIntent?.intentToken) &&
+          doesJobMatchPayloadIdentity(
+            inspection.jobData,
+            {
+              documentId: docRecord.id,
+              workspaceId,
+              dispatchIntentToken: latestIntent.intentToken,
+              routingEpoch: isValidRoutingEpoch(latestAuth?.routingEpoch)
+                ? latestAuth.routingEpoch
+                : undefined,
+              expectedQueueName:
+                typeof latestAuth?.queueName === 'string' ? latestAuth.queueName : undefined,
+            },
+            typeof latestAuth?.queueName === 'string' ? latestAuth.queueName : undefined,
+          );
+
+        if (isAuthoritativeSuperseded) {
+          // Case B: Superseded by newer authoritative intent (e.g., T2, epoch >= 1).
+          // NEVER mistake T2 for T1 acknowledgement and NEVER release quota!
+          await quotaReservation.commit();
+          return this.mapToDto(latestDoc!);
+        }
+
+        if (latestDoc && latestDoc.status !== 'UPLOADED' && latestDoc.status !== 'FAILED') {
+          // Concurrent worker/reconciler already advanced DB past UPLOADED safely
+          await quotaReservation.commit();
+          return this.mapToDto(latestDoc);
+        }
+
+        // Case C: Runnable job is stale, mismatched, or malformed while DB still sits at T1
+        const abortResult = await this.abortUploadSafely(
+          docRecord.id,
+          workspaceId,
+          intentToken,
+          'Queue job payload failed dispatch-intent verification during upload recovery',
+        );
+        if (abortResult.aborted) {
+          await quotaReservation.release();
+          throw queueErr;
+        }
+        if (abortResult.document && abortResult.document.status !== 'FAILED') {
+          await quotaReservation.commit();
+          return this.mapToDto(abortResult.document);
+        }
+        await quotaReservation.release();
+        throw queueErr;
       }
-      throw queueErr;
+
+      // Branch 2: Confirmed absent/non-runnable in Redis, OR definite pre-enqueue connection refusal
+      if (
+        inspection.status === 'absent' ||
+        inspection.status === 'present' ||
+        (inspection.status === 'unreachable' && isDefinitePreEnqueueFailure(queueErr))
+      ) {
+        const abortResult = await this.abortUploadSafely(
+          docRecord.id,
+          workspaceId,
+          intentToken,
+          'Failed to enqueue processing job in queue broker',
+        );
+        if (abortResult.aborted) {
+          await quotaReservation.release();
+          throw queueErr;
+        }
+        if (abortResult.document && abortResult.document.status !== 'FAILED') {
+          // Concurrent worker completion (with removeOnComplete) or reconciler T2 takeover won DB CAS
+          await quotaReservation.commit();
+          return this.mapToDto(abortResult.document);
+        }
+        await quotaReservation.release();
+        throw queueErr;
+      }
+
+      // Branch 3 (Case D): Ambiguous enqueue timeout AND Redis unreachable -> treat as unresolved.
+      // NEVER release PostgreSQL quota and NEVER mark uploadAborted/FAILED prematurely.
+      const ambiguousAtIso = new Date().toISOString();
+      let currentDoc: DocumentRecord | null = null;
+      if (typeof this.db.markUploadDispatchAmbiguous === 'function') {
+        currentDoc = await this.db.markUploadDispatchAmbiguous({
+          id: docRecord.id,
+          workspaceId,
+          expectedIntentToken: intentToken,
+          ambiguousAtIso,
+        });
+      } else {
+        currentDoc = await this.db.findDocumentById(docRecord.id);
+      }
+
+      if (currentDoc && currentDoc.status === 'FAILED') {
+        await quotaReservation.release();
+        throw queueErr;
+      }
+
+      await quotaReservation.commit();
+      return this.mapToDto(currentDoc || docRecord);
     }
 
-    // 10. Update status to QUEUED
-    docRecord = await this.db.updateDocument(docRecord.id, {
-      status: 'QUEUED',
-      metadata: {
-        ...docRecord.metadata,
-        queuedAt: new Date().toISOString(),
-      },
-    });
+    // 10. Conditional CAS transition UPLOADED -> QUEUED (never regress worker-advanced or superseded state)
+    const queuedAtIso = new Date().toISOString();
+    if (typeof this.db.markDocumentQueuedFromUploaded === 'function') {
+      const updated = await this.db.markDocumentQueuedFromUploaded(
+        docRecord.id,
+        workspaceId,
+        queuedAtIso,
+        intentToken,
+      );
+      if (updated) {
+        docRecord = updated;
+      }
+    } else {
+      docRecord = await this.db.updateDocument(docRecord.id, {
+        status: 'QUEUED',
+        metadata: {
+          ...docRecord.metadata,
+          queuedAt: queuedAtIso,
+          dispatchIntent: {
+            ...dispatchIntent,
+            enqueuedAt: queuedAtIso,
+          },
+        },
+      });
+    }
 
     return this.mapToDto(docRecord);
+  }
+
+  private async abortUploadSafely(
+    documentId: string,
+    workspaceId: string,
+    expectedIntentToken: string,
+    failureMsg: string,
+  ): Promise<{ aborted: boolean; document: DocumentRecord | null }> {
+    try {
+      if (typeof this.db.markUploadAbortedAndRevokeIntent === 'function') {
+        return await this.db.markUploadAbortedAndRevokeIntent({
+          id: documentId,
+          workspaceId,
+          expectedIntentToken,
+          errorMessage: failureMsg,
+        });
+      }
+      if (typeof this.db.markDocumentFailedFromUploaded === 'function') {
+        const doc = await this.db.markDocumentFailedFromUploaded(documentId, workspaceId, failureMsg);
+        return { aborted: doc?.status === 'FAILED', document: doc };
+      }
+      const doc = await this.db.updateDocument(documentId, {
+        status: 'FAILED',
+        errorMessage: failureMsg,
+      });
+      return { aborted: true, document: doc };
+    } catch {
+      return { aborted: false, document: null };
+    }
   }
 
   public async listDocuments(
@@ -260,14 +502,28 @@ export class DocumentService {
     // 1. Mark status DELETING
     await this.db.updateDocument(documentId, { status: 'DELETING' });
 
-    // 2. Remove physical storage file
+    // 2. Remove or cancel any pending/waiting/delayed/failed BullMQ job from Redis
+    try {
+      const capability =
+        (doc.metadata as any)?.capability ||
+        ((doc.metadata as any)?.requiresLocal ? 'local' : undefined);
+      await this.queue.cancelJob(workspaceId, documentId, capability);
+    } catch (err: any) {
+      console.warn(
+        `Failed to cancel queue job for document ${documentId}:`,
+        sanitizeErrorMessage(err.message),
+      );
+      // Non-blocking: continue with storage and database cleanup
+    }
+
+    // 3. Remove physical storage file
     try {
       await this.storage.delete(doc.storageKey);
     } catch (err) {
       console.warn(`Failed to delete storage file for document ${documentId}:`, err);
     }
 
-    // 3. Remove document and associated chunks from database
+    // 4. Remove document and associated chunks from database
     await this.db.deleteDocument(documentId);
   }
 

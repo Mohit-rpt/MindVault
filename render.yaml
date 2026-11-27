@@ -1,0 +1,94 @@
+# ==============================================================================
+# MindVault Production Render Blueprint (Infrastructure-as-Code)
+#
+# Services Defined:
+# 1. mindvault-api:    Persistent Web Service (Starter Plan: $7/mo)
+# 2. mindvault-worker: Dedicated Background Worker (Starter Plan: $7/mo)
+#
+# Security & Hygiene Contract:
+# - All sensitive credentials declared with `sync: false` (Zero secret leakage)
+# - Both services utilize isolated multi-stage Alpine Docker containers
+# - Non-root execution under UID 1000 (node) with dumb-init PID 1 signal forwarding
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. MindVault API Server (Persistent Web Service)
+  #    Resolves FIND-S37-01: Eliminates free-tier sleep and 50s cold-start latency
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: mindvault-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile.api
+    dockerContext: .
+    region: oregon # Co-located with Neon Serverless PostgreSQL (us-west-2)
+    plan: starter # $7/month persistent compute — always-on, zero idle sleep
+    numInstances: 1
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 4000
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: COOKIE_SECRET
+        sync: false
+      - key: INTERNAL_DIAGNOSTICS_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_REGION
+        sync: false
+
+  # ----------------------------------------------------------------------------
+  # 2. MindVault Dedicated Background Worker (Headless Daemon)
+  #    Resolves FIND-S37-02: Provides continuous cloud BullMQ queue processing
+  # ----------------------------------------------------------------------------
+  - type: worker
+    name: mindvault-worker
+    runtime: docker
+    dockerfilePath: ./Dockerfile.worker
+    dockerContext: .
+    region: oregon # Co-located with Neon Serverless PostgreSQL (us-west-2)
+    plan: starter # $7/month dedicated compute — continuous queue consumer
+    numInstances: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: WORKER_TYPE
+        value: cloud
+      - key: WORKER_CONCURRENCY
+        value: 1
+      - key: WORKER_SHUTDOWN_TIMEOUT_MS
+        value: 60000
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_REGION
+        sync: false

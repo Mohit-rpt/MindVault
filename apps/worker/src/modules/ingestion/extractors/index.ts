@@ -13,7 +13,7 @@ export async function extractDocument(
     throw new Error('Cannot extract empty document: 0 bytes received');
   }
 
-  const normalizedExt = extension.replace(/^\./, '').toLowerCase().trim();
+  const normalizedExt = (extension || '').replace(/^\./, '').toLowerCase().trim();
   const normalizedMime = (mimeType || '').toLowerCase().trim();
 
   if (normalizedExt === 'pdf' || normalizedMime === 'application/pdf') {

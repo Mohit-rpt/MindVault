@@ -3,6 +3,9 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { useTheme } from './context/ThemeContext';
 import { LoginForm } from './components/auth/LoginForm';
 import { RegisterForm } from './components/auth/RegisterForm';
+import { ForgotPasswordForm } from './components/auth/ForgotPasswordForm';
+import { ResetPasswordForm } from './components/auth/ResetPasswordForm';
+import { VerifyEmailView } from './components/auth/VerifyEmailView';
 import { LandingPage } from './components/landing/LandingPage';
 import { ConversationSidebar } from './components/assistant/ConversationSidebar';
 import { KnowledgeAssistant } from './components/assistant/KnowledgeAssistant';
@@ -18,12 +21,15 @@ const MainApp: React.FC = () => {
   const { user, isLoading, activeWorkspace, accessToken } = useAuth();
   const { theme } = useTheme();
 
-  // Public routing state ('/' | '/login' | '/register')
+  // Public routing state ('/' | '/login' | '/register' | '/forgot-password' | '/reset-password' | '/verify-email')
   const [currentPath, setCurrentPath] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const path = window.location.pathname;
       if (path === '/login') return '/login';
       if (path === '/register') return '/register';
+      if (path === '/forgot-password') return '/forgot-password';
+      if (path === '/reset-password') return '/reset-password';
+      if (path === '/verify-email') return '/verify-email';
     }
     return '/';
   });
@@ -224,6 +230,7 @@ const MainApp: React.FC = () => {
           <div className="w-full max-w-md">
             <LoginForm
               onSwitchToRegister={() => navigateTo('/register')}
+              onForgotPassword={() => navigateTo('/forgot-password')}
               onBackToHome={() => navigateTo('/')}
             />
 
@@ -242,6 +249,59 @@ const MainApp: React.FC = () => {
             <RegisterForm
               onSwitchToLogin={() => navigateTo('/login')}
               onBackToHome={() => navigateTo('/')}
+            />
+
+            <footer className="mt-8 text-center text-xs text-theme-text-muted">
+              MindVault • Evidence-Grounded AI Knowledge Companion
+            </footer>
+          </div>
+        </div>
+      );
+    }
+
+    if (currentPath === '/forgot-password') {
+      return (
+        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
+          <div className="w-full max-w-md">
+            <ForgotPasswordForm
+              onBackToLogin={() => navigateTo('/login')}
+              onBackToHome={() => navigateTo('/')}
+            />
+
+            <footer className="mt-8 text-center text-xs text-theme-text-muted">
+              MindVault • Evidence-Grounded AI Knowledge Companion
+            </footer>
+          </div>
+        </div>
+      );
+    }
+
+    if (currentPath === '/reset-password') {
+      return (
+        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
+          <div className="w-full max-w-md">
+            <ResetPasswordForm
+              onSuccess={() => navigateTo('/login')}
+              onBackToLogin={() => navigateTo('/login')}
+              onBackToHome={() => navigateTo('/')}
+            />
+
+            <footer className="mt-8 text-center text-xs text-theme-text-muted">
+              MindVault • Evidence-Grounded AI Knowledge Companion
+            </footer>
+          </div>
+        </div>
+      );
+    }
+
+    if (currentPath === '/verify-email') {
+      return (
+        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
+          <div className="w-full max-w-md">
+            <VerifyEmailView
+              onBackToLogin={() => navigateTo('/login')}
+              onBackToHome={() => navigateTo('/')}
+              onContinueToApp={() => navigateTo('/login')}
             />
 
             <footer className="mt-8 text-center text-xs text-theme-text-muted">

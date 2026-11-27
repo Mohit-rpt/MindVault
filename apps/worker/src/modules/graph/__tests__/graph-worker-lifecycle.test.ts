@@ -58,7 +58,7 @@ vi.mock('bullmq', async (importOriginal) => {
     opts: any;
     paused = false;
     closed = false;
-    eventHandlers: Map<string, Function[]> = new Map();
+    eventHandlers: Map<string, ((...args: unknown[]) => void)[]> = new Map();
 
     constructor(name: string, processor: any, opts: any) {
       if (
@@ -74,7 +74,7 @@ vi.mock('bullmq', async (importOriginal) => {
       mockBullMQState.createdWorkers.push(this);
     }
 
-    on(event: string, handler: Function) {
+    on(event: string, handler: (...args: unknown[]) => void) {
       const handlers = this.eventHandlers.get(event) || [];
       handlers.push(handler);
       this.eventHandlers.set(event, handlers);

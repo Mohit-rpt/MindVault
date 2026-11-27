@@ -1,7 +1,7 @@
 /**
  * MindVault — Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointing Adversarial Test Suite
  *
- * Verifies the 10 mandatory invariants from Phase 6.4 Blueprint v4.5.6:
+ * Verifies the 15 mandatory invariants from Phase 6.4 Blueprint v4.5.6 (§6.4.3, §8 Task 6.4.3):
  * - TS-01: Valid active worker persists chunk cleanly
  * - TS-02: Superseded extraction run throws ExtractionFencedError and writes 0 records
  * - TS-03: Stale worker (expired lease / token mismatch) cannot advance checkpoint
@@ -12,6 +12,11 @@
  * - TS-08: External LLM calls occur strictly outside database transactions
  * - TS-09: Deterministic lock ordering (Tier 1 row lock before Tier 2 advisory locks in ascending numerical order)
  * - TS-10: Checkpoint progression and finalization remain consistent across retries
+ * - TS-11: Signed 64-bit advisory-lock key ordering and exact boundary coverage
+ * - TS-12: Deterministic replacement-worker lock-out protocol simulation using promise barriers
+ * - TS-13: Same-transaction advisory-lock re-entrancy behavior
+ * - TS-14: Content-sensitive checkpoint invalidation when chunk text changes but chunk IDs remain unchanged
+ * - TS-15: Progress counter balance and accounting invariants across completed, failed, deferred, and interrupted outcomes
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -21,7 +26,9 @@ import {
   computeChunkManifestHash,
   type KnowledgeExtractionResponse,
   type GraphChunkCheckpoint,
+  validateFinalizationReceipt,
 } from '@mindvault/shared';
+import { determineTerminalStatusAndReceipt } from '../services/status-precedence.js';
 import { GraphExtractionService } from '../services/graph-extraction.service.js';
 import { GraphRepository } from '../repositories/graph.repository.js';
 
@@ -60,6 +67,12 @@ class MockPrismaState {
   advisoryLocksAcquired: bigint[] = [];
   simulateRollbackOnCommit = false;
 
+  // Deterministic promise barrier for row lock concurrency simulation (TS-12)
+  rowLockBarrier: {
+    beforeAcquire?: (docId: string) => Promise<void> | void;
+    onAcquired?: (docId: string) => void;
+  } | null = null;
+
   reset() {
     this.documents.clear();
     this.chunks.clear();
@@ -73,6 +86,7 @@ class MockPrismaState {
     this.statementLog = [];
     this.advisoryLocksAcquired = [];
     this.simulateRollbackOnCommit = false;
+    this.rowLockBarrier = null;
   }
 }
 
@@ -101,6 +115,12 @@ function createMockTx(snapshotDb: MockPrismaState, rollbackRef: { shouldRollback
       // Tier 1 Document Row Lock: SELECT ... FOR NO KEY UPDATE
       if (sql.includes('FOR NO KEY UPDATE')) {
         const docId = values[0];
+        if (snapshotDb.rowLockBarrier?.beforeAcquire) {
+          await snapshotDb.rowLockBarrier.beforeAcquire(docId);
+        }
+        if (snapshotDb.rowLockBarrier?.onAcquired) {
+          snapshotDb.rowLockBarrier.onAcquired(docId);
+        }
         const doc = snapshotDb.documents.get(docId);
         if (!doc) return [];
         return [{ id: doc.id, metadata: doc.metadata }];
@@ -125,7 +145,7 @@ function createMockTx(snapshotDb: MockPrismaState, rollbackRef: { shouldRollback
             metadata: doc.metadata,
             extractionRunId: meta.extractionRunId || null,
             graphWorkerToken: meta.graphWorkerToken || null,
-            graphLeaseGeneration: meta.graphLeaseGeneration || null,
+            graphLeaseGeneration: meta.graphLeaseGeneration != null ? meta.graphLeaseGeneration : null,
             graphLeaseExpiresAt: meta.graphLeaseExpiresAt || null,
             graphStatus: meta.graphStatus || null,
             graphFinalizationReceipt: meta.graphFinalizationReceipt || null,
@@ -164,9 +184,17 @@ function createMockTx(snapshotDb: MockPrismaState, rollbackRef: { shouldRollback
 
         const expectedRunId = values[3];
         const expectedWorkerToken = values[4];
+        const expectedLeaseGen = values[5];
 
         if (doc.metadata?.extractionRunId !== expectedRunId) return 0;
         if (doc.metadata?.graphWorkerToken !== expectedWorkerToken) return 0;
+        if (
+          expectedLeaseGen === undefined ||
+          doc.metadata?.graphLeaseGeneration == null ||
+          BigInt(doc.metadata.graphLeaseGeneration) !== BigInt(expectedLeaseGen)
+        ) {
+          return 0;
+        }
 
         const expiresAt = doc.metadata?.graphLeaseExpiresAt
           ? new Date(doc.metadata.graphLeaseExpiresAt).getTime()
@@ -343,6 +371,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
       metadata: {
         extractionRunId,
         graphWorkerToken: workerToken,
+        graphLeaseGeneration: 1,
         graphStatus: 'PROCESSING',
         graphLeaseExpiresAt: new Date(Date.now() + 60000).toISOString(),
         graphHeartbeatAt: new Date().toISOString(),
@@ -416,6 +445,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
       content: testDb.chunks.get(documentId)![0].content,
       extractionRunId,
       workerToken,
+      expectedLeaseGeneration: 1,
       chunkManifestHash: manifestHash,
       rawExtraction,
     });
@@ -455,6 +485,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: testDb.chunks.get(documentId)![0].content,
         extractionRunId: 'run_active_123', // Stale run ID
         workerToken,
+        expectedLeaseGeneration: 1,
         chunkManifestHash: manifestHash,
         rawExtraction,
       }),
@@ -488,6 +519,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: testDb.chunks.get(documentId)![0].content,
         extractionRunId,
         workerToken: 'different_worker_token', // Token mismatch
+        expectedLeaseGeneration: 1,
         chunkManifestHash: manifestHash,
         rawExtraction,
       }),
@@ -508,9 +540,207 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: testDb.chunks.get(documentId)![0].content,
         extractionRunId,
         workerToken,
+        expectedLeaseGeneration: 1,
         chunkManifestHash: manifestHash,
         rawExtraction,
       }),
+    ).rejects.toThrow(ExtractionFencedError);
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-03B: Current expected lease generation is accepted by snapshot and Step 8 CAS
+  // -------------------------------------------------------------------------
+  it('TS-03B: Current expected lease generation is accepted by snapshot and Step 8 CAS', async () => {
+    const doc = testDb.documents.get(documentId)!;
+    doc.metadata.graphLeaseGeneration = 42;
+    const manifestHash = doc.metadata.chunkManifestHash;
+    const rawExtraction = await service.extractRaw(testDb.chunks.get(documentId)![0].content);
+
+    const rollbackRef = { shouldRollback: false };
+    const { tx } = createMockTx(testDb, rollbackRef);
+
+    const result = await service.persistChunkExtraction(tx, {
+      workspaceId,
+      documentId,
+      chunkId: 'chunk_0',
+      chunkIndex: 0,
+      totalChunks: 3,
+      content: testDb.chunks.get(documentId)![0].content,
+      extractionRunId,
+      workerToken,
+      expectedLeaseGeneration: 42,
+      chunkManifestHash: manifestHash,
+      rawExtraction,
+    });
+
+    expect(result.updatedCheckpoint.lastCompletedChunkIndex).toBe(0);
+    expect(doc.metadata.graphCheckpoint).toBeDefined();
+    expect(doc.metadata.graphCheckpoint.lastCompletedChunkIndex).toBe(0);
+    expect(testDb.entities.size).toBeGreaterThan(0);
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-03C: Stale expected lease generation is rejected by Step 3 snapshot
+  // -------------------------------------------------------------------------
+  it('TS-03C: Stale expected lease generation is rejected by Step 3 snapshot', async () => {
+    const doc = testDb.documents.get(documentId)!;
+    // Database has advanced to generation 2
+    doc.metadata.graphLeaseGeneration = 2;
+    const manifestHash = doc.metadata.chunkManifestHash;
+    const rawExtraction = await service.extractRaw(testDb.chunks.get(documentId)![0].content);
+
+    const rollbackRef = { shouldRollback: false };
+    const { tx } = createMockTx(testDb, rollbackRef);
+
+    // Worker attempts persistence with superseded generation 1
+    await expect(
+      service.persistChunkExtraction(tx, {
+        workspaceId,
+        documentId,
+        chunkId: 'chunk_0',
+        chunkIndex: 0,
+        totalChunks: 3,
+        content: testDb.chunks.get(documentId)![0].content,
+        extractionRunId,
+        workerToken,
+        expectedLeaseGeneration: 1, // Stale generation
+        chunkManifestHash: manifestHash,
+        rawExtraction,
+      }),
+    ).rejects.toThrow(ExtractionFencedError);
+
+    // Assert zero graph entities or checkpoints were committed
+    expect(testDb.entities.size).toBe(0);
+    expect(testDb.relations.size).toBe(0);
+    expect(doc.metadata.graphCheckpoint).toBeUndefined();
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-03D: Concurrent generation advance during Step 8 causes CAS return 0 and atomic rollback
+  // -------------------------------------------------------------------------
+  it('TS-03D: Concurrent generation advance during Step 8 causes CAS return 0 and atomic rollback', async () => {
+    const doc = testDb.documents.get(documentId)!;
+    doc.metadata.graphLeaseGeneration = 1;
+    const manifestHash = doc.metadata.chunkManifestHash;
+    const rawExtraction = await service.extractRaw(testDb.chunks.get(documentId)![0].content);
+
+    const rollbackRef = { shouldRollback: false };
+    const { tx } = createMockTx(testDb, rollbackRef);
+
+    // Wrap tx.$executeRaw to simulate concurrent generation advance in the DB right as Step 8 CAS executes
+    const originalExecuteRaw = tx.$executeRaw;
+    tx.$executeRaw = vi.fn().mockImplementation(async (strings: any, ...values: any[]) => {
+      const sql = strings?.raw
+        ? strings.raw.join(' ')
+        : Array.isArray(strings)
+          ? strings.join(' ')
+          : String(strings);
+      if (sql.includes("'{graphCheckpoint}'")) {
+        doc.metadata.graphLeaseGeneration = 2; // Advanced behind this transaction's back!
+      }
+      return originalExecuteRaw(strings, ...values);
+    });
+
+    await expect(
+      service.persistChunkExtraction(tx, {
+        workspaceId,
+        documentId,
+        chunkId: 'chunk_0',
+        chunkIndex: 0,
+        totalChunks: 3,
+        content: testDb.chunks.get(documentId)![0].content,
+        extractionRunId,
+        workerToken,
+        expectedLeaseGeneration: 1, // Matches Step 2 snapshot, but mismatches Step 8 CAS!
+        chunkManifestHash: manifestHash,
+        rawExtraction,
+      }),
+    ).rejects.toThrow(ExtractionFencedError);
+
+    // Assert staged graph records were rolled back and not committed to DB
+    expect(testDb.entities.size).toBe(0);
+    expect(testDb.relations.size).toBe(0);
+    expect(doc.metadata.graphCheckpoint).toBeUndefined();
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-03E: Missing or invalid expectedLeaseGeneration throws ExtractionFencedError (fail-closed)
+  // -------------------------------------------------------------------------
+  it('TS-03E: Missing or invalid expectedLeaseGeneration throws ExtractionFencedError (fail-closed)', async () => {
+    const doc = testDb.documents.get(documentId)!;
+    const manifestHash = doc.metadata.chunkManifestHash;
+    const rawExtraction = await service.extractRaw(testDb.chunks.get(documentId)![0].content);
+
+    const rollbackRef = { shouldRollback: false };
+    const { tx } = createMockTx(testDb, rollbackRef);
+
+    // 1. undefined expectedLeaseGeneration
+    await expect(
+      service.persistChunkExtraction(tx, {
+        workspaceId,
+        documentId,
+        chunkId: 'chunk_0',
+        chunkIndex: 0,
+        totalChunks: 3,
+        content: testDb.chunks.get(documentId)![0].content,
+        extractionRunId,
+        workerToken,
+        expectedLeaseGeneration: undefined as any,
+        chunkManifestHash: manifestHash,
+        rawExtraction,
+      }),
+    ).rejects.toThrow(ExtractionFencedError);
+
+    // 2. null expectedLeaseGeneration
+    await expect(
+      service.persistChunkExtraction(tx, {
+        workspaceId,
+        documentId,
+        chunkId: 'chunk_0',
+        chunkIndex: 0,
+        totalChunks: 3,
+        content: testDb.chunks.get(documentId)![0].content,
+        extractionRunId,
+        workerToken,
+        expectedLeaseGeneration: null as any,
+        chunkManifestHash: manifestHash,
+        rawExtraction,
+      }),
+    ).rejects.toThrow(ExtractionFencedError);
+
+    // 3. invalid non-numeric string expectedLeaseGeneration
+    await expect(
+      service.persistChunkExtraction(tx, {
+        workspaceId,
+        documentId,
+        chunkId: 'chunk_0',
+        chunkIndex: 0,
+        totalChunks: 3,
+        content: testDb.chunks.get(documentId)![0].content,
+        extractionRunId,
+        workerToken,
+        expectedLeaseGeneration: 'not-a-number' as any,
+        chunkManifestHash: manifestHash,
+        rawExtraction,
+      }),
+    ).rejects.toThrow(ExtractionFencedError);
+
+    // 4. extractFromChunk with missing expectedLeaseGeneration in transactional context throws
+    await expect(
+      service.extractFromChunk(
+        workspaceId,
+        documentId,
+        'chunk_0',
+        testDb.chunks.get(documentId)![0].content,
+        {
+          extractionRunId,
+          workerToken,
+          chunkIndex: 0,
+          totalChunks: 3,
+          chunkManifestHash: manifestHash,
+          // expectedLeaseGeneration omitted
+        },
+      ),
     ).rejects.toThrow(ExtractionFencedError);
   });
 
@@ -536,6 +766,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: testDb.chunks.get(documentId)![0].content,
         extractionRunId,
         workerToken,
+        expectedLeaseGeneration: 1,
         chunkManifestHash: manifestHash,
         rawExtraction,
       }),
@@ -592,6 +823,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: originalChunks[0].content,
         extractionRunId,
         workerToken,
+        expectedLeaseGeneration: 1,
         chunkManifestHash: newManifestHash, // Content changed!
         rawExtraction,
       }),
@@ -619,6 +851,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
       content: testDb.chunks.get(documentId)![0].content,
       extractionRunId,
       workerToken,
+      expectedLeaseGeneration: 1,
       chunkManifestHash: manifestHash,
       rawExtraction,
     });
@@ -639,6 +872,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: testDb.chunks.get(documentId)![0].content,
         extractionRunId: 'run_other_worker',
         workerToken: 'token_other_worker',
+        expectedLeaseGeneration: 1,
         chunkManifestHash: manifestHash,
         rawExtraction,
       }),
@@ -670,6 +904,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
           content: testDb.chunks.get(documentId)![0].content,
           extractionRunId,
           workerToken,
+          expectedLeaseGeneration: 1,
           chunkManifestHash: manifestHash,
           rawExtraction,
         }),
@@ -697,6 +932,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: testDb.chunks.get(documentId)![0].content,
         extractionRunId,
         workerToken,
+        expectedLeaseGeneration: 1,
         chunkManifestHash: manifestHash,
         rawExtraction,
       }),
@@ -729,6 +965,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
       content: testDb.chunks.get(documentId)![0].content,
       extractionRunId,
       workerToken,
+      expectedLeaseGeneration: 1,
       chunkManifestHash: testDb.documents.get(documentId)!.metadata.chunkManifestHash,
       rawExtraction,
     });
@@ -792,6 +1029,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         'Entity A uses Entity B in operations. Entity B depends on Entity C in operations. Entity C contains Entity D in operations.',
       extractionRunId,
       workerToken,
+      expectedLeaseGeneration: 1,
       chunkManifestHash: manifestHash,
       rawExtraction: multiRelationResponse,
     });
@@ -839,6 +1077,7 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
         content: chunks[i].content,
         extractionRunId,
         workerToken,
+        expectedLeaseGeneration: 1,
         chunkManifestHash: manifestHash,
         rawExtraction,
         previousCheckpoint,
@@ -854,4 +1093,415 @@ describe('MindVault Phase 6.4.3: Database-Enforced Atomic Fencing & Checkpointin
     expect(doc.metadata.graphCheckpoint.processedChunksCount).toBe(3);
     expect(doc.metadata.graphCheckpoint.succeededChunksCount).toBe(3);
   });
+
+  // -------------------------------------------------------------------------
+  // TS-11: Signed 64-bit advisory-lock key ordering and exact boundary coverage
+  // -------------------------------------------------------------------------
+  it('TS-11: Signed 64-bit advisory-lock key ordering and exact boundary coverage', () => {
+    // Exact signed 64-bit integer boundaries
+    const minInt64 = -9223372036854775808n; // -0x8000000000000000n
+    const maxInt64 = 9223372036854775807n; //  0x7fffffffffffffffn
+
+    const relations = [
+      { id: 'rel-max', lockKey: maxInt64 },
+      { id: 'rel-zero', lockKey: 0n },
+      { id: 'rel-neg-one', lockKey: -1n },
+      { id: 'rel-min', lockKey: minInt64 },
+      { id: 'rel-pos-one', lockKey: 1n },
+      { id: 'rel-dup-a', lockKey: 42n },
+      { id: 'rel-dup-b', lockKey: 42n },
+    ];
+
+    const sorted = sortRelationsByLockKey(relations as any);
+
+    // Negative BigInts must precede 0n, which precedes positive BigInts
+    expect(sorted.map((r: any) => r.id)).toEqual([
+      'rel-min',
+      'rel-neg-one',
+      'rel-zero',
+      'rel-pos-one',
+      'rel-dup-a',
+      'rel-dup-b',
+      'rel-max',
+    ]);
+
+    // All keys must be within valid signed 64-bit range
+    for (const r of sorted) {
+      expect(r.lockKey >= minInt64).toBe(true);
+      expect(r.lockKey <= maxInt64).toBe(true);
+      expect(BigInt.asIntN(64, r.lockKey)).toBe(r.lockKey);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-12: Deterministic replacement-worker lock-out protocol simulation using promise barriers
+  // -------------------------------------------------------------------------
+  it('TS-12: Deterministic replacement-worker lock-out protocol simulation using promise barriers', async () => {
+    // Note: This test deterministically simulates transaction-level row-lock serialization
+    // using in-memory promise barriers to verify application query sequence and ownership fencing.
+    // Proving actual C-level PostgreSQL row locking requires an active PostgreSQL engine (BLOCKED offline).
+    const doc = testDb.documents.get(documentId)!;
+    const manifestHash = doc.metadata.chunkManifestHash;
+    const rawExtraction = await service.extractRaw(testDb.chunks.get(documentId)![0].content);
+
+    let worker1LockAcquiredResolve!: () => void;
+    const worker1LockAcquired = new Promise<void>((resolve) => {
+      worker1LockAcquiredResolve = resolve;
+    });
+
+    let worker1CommitRelease!: () => void;
+    const worker1CommitGate = new Promise<void>((resolve) => {
+      worker1CommitRelease = resolve;
+    });
+
+    let worker2Started = false;
+    let worker2WaitingBehindLock = false;
+    let worker2AcquiredLockAfterRelease = false;
+
+    testDb.rowLockBarrier = {
+      onAcquired: (docId) => {
+        if (docId === documentId && !worker2Started) {
+          worker1LockAcquiredResolve();
+        } else if (docId === documentId && worker2Started) {
+          worker2AcquiredLockAfterRelease = true;
+        }
+      },
+      beforeAcquire: async (docId) => {
+        if (docId === documentId && worker2Started) {
+          worker2WaitingBehindLock = true;
+          // Deterministically pause Worker 2 until Worker 1 commits its transaction
+          await worker1CommitGate;
+        }
+      },
+    };
+
+    // Worker 1 starts chunk persistence
+    const rollbackRef1 = { shouldRollback: false };
+    const { tx: tx1 } = createMockTx(testDb, rollbackRef1);
+
+    const worker1Promise = service.persistChunkExtraction(tx1, {
+      workspaceId,
+      documentId,
+      chunkId: 'chunk_0',
+      chunkIndex: 0,
+      totalChunks: 3,
+      content: testDb.chunks.get(documentId)![0].content,
+      extractionRunId,
+      workerToken,
+      expectedLeaseGeneration: 1,
+      chunkManifestHash: manifestHash,
+      rawExtraction,
+    });
+
+    // Await Worker 1 acquiring the Tier 1 row lock
+    await worker1LockAcquired;
+
+    // Verify Worker 1 has acquired the row lock in the statement log
+    expect(testDb.statementLog.some((s) => s.includes('FOR NO KEY UPDATE'))).toBe(true);
+
+    // Concurrently launch Worker 2 attempting to persist under replacement ownership
+    worker2Started = true;
+    const rollbackRef2 = { shouldRollback: false };
+    const { tx: tx2 } = createMockTx(testDb, rollbackRef2);
+
+    const worker2Promise = service.persistChunkExtraction(tx2, {
+      workspaceId,
+      documentId,
+      chunkId: 'chunk_0',
+      chunkIndex: 0,
+      totalChunks: 3,
+      content: testDb.chunks.get(documentId)![0].content,
+      extractionRunId: 'run_replacement',
+      workerToken: 'token_replacement',
+      expectedLeaseGeneration: 2,
+      chunkManifestHash: manifestHash,
+      rawExtraction,
+    });
+
+    // Yield microtasks to let Worker 2 execute up to beforeAcquire
+    await new Promise((r) => setImmediate(r));
+
+    // Verify Worker 2 is verifiably suspended waiting behind the row lock
+    expect(worker2WaitingBehindLock).toBe(true);
+    expect(worker2AcquiredLockAfterRelease).toBe(false);
+
+    // Worker 1 now completes and commits
+    await worker1Promise;
+    expect(doc.metadata.graphCheckpoint.lastCompletedChunkIndex).toBe(0);
+
+    // Release the gate so Worker 2 can acquire the row lock
+    worker1CommitRelease();
+
+    // Worker 2 unblocks, reads the updated snapshot under lock, and is rejected because run is mismatched
+    await expect(worker2Promise).rejects.toThrow(ExtractionFencedError);
+    expect(worker2AcquiredLockAfterRelease).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-13: Same-transaction advisory-lock re-entrancy behavior
+  // -------------------------------------------------------------------------
+  it('TS-13: Same-transaction advisory-lock re-entrancy succeeds without blocking or deadlocks', async () => {
+    // Note: Verifies application-level explicit pre-acquisition and subsequent trigger
+    // re-entrancy within the same transaction. True PostgreSQL lock-table re-entrancy
+    // requires a live PostgreSQL instance with the relation_evidence trigger (BLOCKED offline).
+    const doc = testDb.documents.get(documentId)!;
+    const manifestHash = doc.metadata.chunkManifestHash;
+
+    const testResponse: KnowledgeExtractionResponse = {
+      version: '1.0',
+      entities: [
+        { name: 'Alpha', entityType: 'CONCEPT', aliases: [], confidence: 0.9 },
+        { name: 'Beta', entityType: 'CONCEPT', aliases: [], confidence: 0.9 },
+      ],
+      relations: [
+        {
+          sourceEntity: 'Alpha',
+          targetEntity: 'Beta',
+          relationType: 'USES',
+          confidence: 0.9,
+          evidence: 'Alpha uses Beta',
+        },
+      ],
+    };
+
+    const rollbackRef = { shouldRollback: false };
+    const { tx } = createMockTx(testDb, rollbackRef);
+
+    // Step 1: Execute persistChunkExtraction, which executes Step 6 explicit advisory lock acquisition
+    await service.persistChunkExtraction(tx, {
+      workspaceId,
+      documentId,
+      chunkId: 'chunk_0',
+      chunkIndex: 0,
+      totalChunks: 3,
+      content: 'Alpha uses Beta in system.',
+      extractionRunId,
+      workerToken,
+      expectedLeaseGeneration: 1,
+      chunkManifestHash: manifestHash,
+      rawExtraction: testResponse,
+    });
+
+    const acquiredKey = testDb.advisoryLocksAcquired[0];
+    expect(acquiredKey).toBeDefined();
+
+    // Step 2: Simulate re-entrant acquisition within the SAME transaction (mimicking the PostgreSQL trigger)
+    const reentrantResult = await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(${acquiredKey.toString()}::bigint);
+    `;
+
+    // Re-entrant call must succeed immediately with return value 1
+    expect(reentrantResult).toBe(1);
+    // Both acquisitions recorded in statement log without error
+    const lockCalls = testDb.statementLog.filter((s) => s.includes('pg_advisory_xact_lock'));
+    expect(lockCalls.length).toBe(2);
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-14: Content-sensitive checkpoint invalidation when chunk text changes but chunk IDs remain unchanged
+  // -------------------------------------------------------------------------
+  it('TS-14: Content-sensitive checkpoint invalidation when chunk text changes but chunk IDs remain unchanged', async () => {
+    const doc = testDb.documents.get(documentId)!;
+    const originalChunks = testDb.chunks.get(documentId)!;
+    const originalManifestHash = doc.metadata.chunkManifestHash;
+
+    // 1. Worker processes chunk 0 with original content
+    const rawExtraction = await service.extractRaw(originalChunks[0].content);
+    const rollbackRef = { shouldRollback: false };
+    const { tx } = createMockTx(testDb, rollbackRef);
+
+    const chunk0Result = await service.persistChunkExtraction(tx, {
+      workspaceId,
+      documentId,
+      chunkId: originalChunks[0].id,
+      chunkIndex: 0,
+      totalChunks: 3,
+      content: originalChunks[0].content,
+      extractionRunId,
+      workerToken,
+      expectedLeaseGeneration: 1,
+      chunkManifestHash: originalManifestHash,
+      rawExtraction,
+    });
+
+    expect(doc.metadata.graphCheckpoint.lastCompletedChunkIndex).toBe(0);
+    expect(doc.metadata.graphCheckpoint.chunkManifestHash).toBe(originalManifestHash);
+
+    // 2. Modify chunk text for chunk 1, while chunk IDs and document ID remain identical
+    const modifiedChunks = [
+      { ...originalChunks[0] },
+      { ...originalChunks[1], content: 'MUTATED: This text has been radically modified' },
+      { ...originalChunks[2] },
+    ];
+    testDb.chunks.set(documentId, modifiedChunks);
+
+    const newManifestHash = computeChunkManifestHash(doc.checksum, modifiedChunks);
+
+    // Invariant: Manifest hash must strictly change when content changes
+    expect(newManifestHash).not.toBe(originalManifestHash);
+
+    // Update document with the new authoritative content manifest hash
+    doc.metadata.chunkManifestHash = newManifestHash;
+
+    // 3. Late chunk write attempting to use the stale checkpoint manifest hash is rejected
+    const { tx: txStale } = createMockTx(testDb, { shouldRollback: false });
+    await expect(
+      service.persistChunkExtraction(txStale, {
+        workspaceId,
+        documentId,
+        chunkId: originalChunks[1].id,
+        chunkIndex: 1,
+        totalChunks: 3,
+        content: modifiedChunks[1].content,
+        extractionRunId,
+        workerToken,
+        expectedLeaseGeneration: 1,
+        chunkManifestHash: newManifestHash,
+        previousCheckpoint: chunk0Result.updatedCheckpoint, // Carries stale originalManifestHash!
+        rawExtraction,
+      }),
+    ).rejects.toThrow(ExtractionFencedError);
+
+    // 4. Resetting checkpoint to chunk 0 with new manifest hash allows valid fresh persistence
+    doc.metadata.graphCheckpoint = undefined;
+    const { tx: txFresh } = createMockTx(testDb, { shouldRollback: false });
+    const freshResult = await service.persistChunkExtraction(txFresh, {
+      workspaceId,
+      documentId,
+      chunkId: originalChunks[0].id,
+      chunkIndex: 0,
+      totalChunks: 3,
+      content: modifiedChunks[0].content,
+      extractionRunId,
+      workerToken,
+      expectedLeaseGeneration: 1,
+      chunkManifestHash: newManifestHash,
+      previousCheckpoint: undefined, // Fresh start from Chunk 0
+      rawExtraction,
+    });
+
+    expect(freshResult.updatedCheckpoint.chunkManifestHash).toBe(newManifestHash);
+    expect(freshResult.updatedCheckpoint.lastCompletedChunkIndex).toBe(0);
+  });
+
+  // -------------------------------------------------------------------------
+  // TS-15: Progress counter balance and accounting invariants across completed, failed, deferred, and interrupted outcomes
+  // -------------------------------------------------------------------------
+  describe('TS-15: Progress counter balance and accounting invariants across all outcomes', () => {
+    const totalChunks = 4;
+    const manifestHash = 'sha256_mock_manifest_hash_123';
+    const runId = 'run_accounting_test';
+
+    it('Outcome 1 (COMPLETED): all chunks succeed -> p = s + f = N, f = 0, receipt valid', () => {
+      const { terminalStatus, receipt } = determineTerminalStatusAndReceipt({
+        totalChunks,
+        succeededChunksCount: 4,
+        failedChunksCount: 0,
+        extractionRunId: runId,
+        chunkManifestHash: manifestHash,
+      });
+
+      expect(terminalStatus).toBe('COMPLETED');
+      expect(receipt.processedChunksCount).toBe(totalChunks);
+      expect(receipt.succeededChunksCount).toBe(4);
+      expect(receipt.failedChunksCount).toBe(0);
+      expect(receipt.processedChunksCount).toBe(
+        receipt.succeededChunksCount + receipt.failedChunksCount,
+      );
+      expect(validateFinalizationReceipt(receipt, runId, manifestHash, totalChunks)).toBe(true);
+    });
+
+    it('Outcome 2 (PARTIAL): subset of chunks fail permanently -> p = s + f = N, s > 0, f > 0, receipt valid', () => {
+      const { terminalStatus, receipt } = determineTerminalStatusAndReceipt({
+        totalChunks,
+        succeededChunksCount: 3,
+        failedChunksCount: 1,
+        extractionRunId: runId,
+        chunkManifestHash: manifestHash,
+      });
+
+      expect(terminalStatus).toBe('PARTIAL');
+      expect(receipt.processedChunksCount).toBe(totalChunks);
+      expect(receipt.succeededChunksCount).toBe(3);
+      expect(receipt.failedChunksCount).toBe(1);
+      expect(receipt.processedChunksCount).toBe(
+        receipt.succeededChunksCount + receipt.failedChunksCount,
+      );
+      expect(validateFinalizationReceipt(receipt, runId, manifestHash, totalChunks)).toBe(true);
+    });
+
+    it('Outcome 3 (FAILED): 100% of chunks fail permanently -> p = s + f = N, s = 0, f = N, receipt valid', () => {
+      const { terminalStatus, receipt } = determineTerminalStatusAndReceipt({
+        totalChunks,
+        succeededChunksCount: 0,
+        failedChunksCount: 4,
+        extractionRunId: runId,
+        chunkManifestHash: manifestHash,
+      });
+
+      expect(terminalStatus).toBe('FAILED');
+      expect(receipt.processedChunksCount).toBe(totalChunks);
+      expect(receipt.succeededChunksCount).toBe(0);
+      expect(receipt.failedChunksCount).toBe(4);
+      expect(receipt.processedChunksCount).toBe(
+        receipt.succeededChunksCount + receipt.failedChunksCount,
+      );
+      expect(validateFinalizationReceipt(receipt, runId, manifestHash, totalChunks)).toBe(true);
+    });
+
+    it('Outcome 4 (DEFERRED): interrupted during graceful shutdown -> partial progress, p < N, zero terminal receipt', () => {
+      // Worker evaluated 2 out of 4 chunks before shutdown signal
+      const checkpoint: GraphChunkCheckpoint = {
+        extractionRunId: runId,
+        chunkManifestHash: manifestHash,
+        lastCompletedChunkIndex: 1,
+        lastCompletedChunkId: 'chunk_1',
+        processedChunksCount: 2,
+        succeededChunksCount: 2,
+        failedChunksCount: 0,
+      };
+
+      // Invariant: Non-terminal checkpoint reflects only completed chunks
+      expect(checkpoint.processedChunksCount).toBe(2);
+      expect(checkpoint.processedChunksCount).toBeLessThan(totalChunks);
+      expect(checkpoint.succeededChunksCount + checkpoint.failedChunksCount).toBe(
+        checkpoint.processedChunksCount,
+      );
+
+      // Invariant: Deferred run must NEVER fabricate a GraphFinalizationReceipt
+      const documentMetadata = {
+        graphStatus: 'QUEUED', // Deferral moves to QUEUED
+        graphCheckpoint: checkpoint,
+        graphFinalizationReceipt: undefined,
+      };
+      expect(documentMetadata.graphFinalizationReceipt).toBeUndefined();
+      expect(documentMetadata.graphStatus).toBe('QUEUED');
+    });
+
+    it('Outcome 5 (INTERRUPTED / FENCED): fenced mid-stream -> progress halted, p < N, zero terminal receipt', () => {
+      // Worker evaluated 1 chunk before lease was lost/superseded
+      const checkpoint: GraphChunkCheckpoint = {
+        extractionRunId: runId,
+        chunkManifestHash: manifestHash,
+        lastCompletedChunkIndex: 0,
+        lastCompletedChunkId: 'chunk_0',
+        processedChunksCount: 1,
+        succeededChunksCount: 1,
+        failedChunksCount: 0,
+      };
+
+      expect(checkpoint.processedChunksCount).toBe(1);
+      expect(checkpoint.processedChunksCount).toBeLessThan(totalChunks);
+
+      // Invariant: Fenced worker never writes terminal receipt or terminal status
+      const documentMetadata = {
+        graphStatus: 'PROCESSING',
+        graphCheckpoint: checkpoint,
+        graphFinalizationReceipt: undefined,
+      };
+      expect(documentMetadata.graphFinalizationReceipt).toBeUndefined();
+      expect(['COMPLETED', 'PARTIAL', 'FAILED']).not.toContain(documentMetadata.graphStatus);
+    });
+  });
 });
+

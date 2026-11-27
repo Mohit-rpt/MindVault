@@ -152,6 +152,42 @@ describe('GeminiEmbeddingProvider (Phase 1B.1)', () => {
       expect(results).toHaveLength(1);
       expect(results[0]).toEqual(v);
     });
+
+    it('formats batch embedding inputs as separate Content objects so @google/genai yields 1:1 vector outputs (Phase 4C.2 regression)', async () => {
+      const fiveChunks = ['Chunk 1', 'Chunk 2', 'Chunk 3', 'Chunk 4', 'Chunk 5'];
+      const syntheticVectors = fiveChunks.map((_, idx) => createSyntheticUnitVector(idx + 100));
+
+      const mockEmbedContent = vi.fn().mockResolvedValue({
+        embeddings: syntheticVectors.map((vec) => ({ values: vec })),
+      });
+      const mockClient: any = { models: { embedContent: mockEmbedContent } };
+
+      const provider = new GeminiEmbeddingProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+      });
+
+      const results = await provider.generateEmbeddings(fiveChunks);
+
+      expect(results).toHaveLength(5);
+      expect(mockEmbedContent).toHaveBeenCalledTimes(1);
+      expect(mockEmbedContent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'gemini-embedding-2',
+          contents: [
+            { role: 'user', parts: [{ text: 'Chunk 1' }] },
+            { role: 'user', parts: [{ text: 'Chunk 2' }] },
+            { role: 'user', parts: [{ text: 'Chunk 3' }] },
+            { role: 'user', parts: [{ text: 'Chunk 4' }] },
+            { role: 'user', parts: [{ text: 'Chunk 5' }] },
+          ],
+          config: expect.objectContaining({ outputDimensionality: 768 }),
+        }),
+      );
+      for (let i = 0; i < 5; i++) {
+        expect(results[i]).toEqual(syntheticVectors[i]);
+      }
+    });
   });
 
   describe('3. Correct 768-dimensional output', () => {
@@ -702,8 +738,14 @@ describe('GeminiEmbeddingProvider (Phase 1B.1)', () => {
       const results = await provider.generateEmbeddings(['1', '2', '3', '4', '5']);
       expect(results).toHaveLength(5);
       expect(mockEmbedContent).toHaveBeenCalledTimes(3);
-      expect(callArgs[0]).toEqual(['1', '2']);
-      expect(callArgs[1]).toEqual(['3', '4']);
+      expect(callArgs[0]).toEqual([
+        { role: 'user', parts: [{ text: '1' }] },
+        { role: 'user', parts: [{ text: '2' }] },
+      ]);
+      expect(callArgs[1]).toEqual([
+        { role: 'user', parts: [{ text: '3' }] },
+        { role: 'user', parts: [{ text: '4' }] },
+      ]);
       expect(callArgs[2]).toEqual('5'); // Single item converted to string
     });
   });

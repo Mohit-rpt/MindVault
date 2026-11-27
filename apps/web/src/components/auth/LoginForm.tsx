@@ -4,10 +4,15 @@ import { Lock, Mail, AlertCircle, Loader2 } from 'lucide-react';
 
 interface LoginFormProps {
   onSwitchToRegister: () => void;
+  onForgotPassword?: () => void;
   onBackToHome?: () => void;
 }
 
-export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister, onBackToHome }) => {
+export const LoginForm: React.FC<LoginFormProps> = ({
+  onSwitchToRegister,
+  onForgotPassword,
+  onBackToHome,
+}) => {
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -77,7 +82,18 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister, onBack
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-theme-text mb-1.5">Password</label>
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="block text-xs font-medium text-theme-text">Password</label>
+            {onForgotPassword && (
+              <button
+                type="button"
+                onClick={onForgotPassword}
+                className="text-[11px] text-theme-text-muted hover:text-theme-accent transition-colors cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            )}
+          </div>
           <div className="relative">
             <Lock className="w-4 h-4 text-theme-text-muted absolute left-3 top-3" />
             <input

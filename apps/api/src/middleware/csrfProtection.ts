@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { env } from '../config/env.js';
+import { env, parseCorsOrigins, isOriginAllowed } from '../config/env.js';
 
 /**
  * CSRF Protection for cookie-based authentication operations (refresh, logout).
@@ -25,15 +25,9 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
   }
 
   if (origin) {
-    try {
-      const originUrl = new URL(origin);
-      const allowedUrl = new URL(env.CORS_ORIGIN);
-
-      if (originUrl.origin === allowedUrl.origin) {
-        return next();
-      }
-    } catch {
-      // Invalid URL format
+    const allowedOrigins = (env as any).CORS_ORIGINS || parseCorsOrigins(env.CORS_ORIGIN);
+    if (isOriginAllowed(origin, allowedOrigins)) {
+      return next();
     }
   }
 

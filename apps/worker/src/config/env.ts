@@ -2,20 +2,37 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
-import { isLocalRedis, getSafeRedisEndpoint } from '@mindvault/shared';
+import {
+  isLocalRedis,
+  getSafeRedisEndpoint,
+  isLocalDatabase,
+  getSafeDatabaseEndpoint,
+} from '@mindvault/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load root .env first, then local .env
-dotenv.config({ path: path.resolve(__dirname, '../../../../.env') });
-dotenv.config();
+// Load root .env first with override: true in dev, while preserving test values in test mode
+const isRunningTests = process.env.NODE_ENV === 'test';
+const rootEnvPath = path.resolve(__dirname, '../../../../.env');
+if (!isRunningTests) {
+  dotenv.config({ path: rootEnvPath, override: true });
+  dotenv.config({ override: true });
+} else {
+  dotenv.config({ path: rootEnvPath });
+  dotenv.config();
+  process.env.NODE_ENV = 'test';
+}
 
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'production', 'test', 'staging']).default('development'),
     REDIS_URL: z.string().optional(),
     DEV_ALLOW_REMOTE_REDIS: z
+      .string()
+      .default('false')
+      .transform((val) => val === 'true'),
+    DEV_ALLOW_REMOTE_DB: z
       .string()
       .default('false')
       .transform((val) => val === 'true'),
@@ -73,7 +90,7 @@ export const envSchema = z
         message: 'LLM_TEMPERATURE must be a number between 0 and 2',
       }),
 
-    // Storage Configuration (Phase 1)
+    // Storage Configuration (Phase 1 & S3.7.4 FIND-S37-08)
     STORAGE_PROVIDER: z.enum(['local', 's3', 'r2']).default('local'),
     STORAGE_DIR: z.string().optional(),
     STORAGE_ENDPOINT: z.string().optional(),
@@ -85,11 +102,22 @@ export const envSchema = z
       .string()
       .optional()
       .transform((val) => val === 'true'),
+
+    // S3 environment aliases used by render.yaml and standard S3 SDK conventions
+    S3_ENDPOINT: z.string().optional(),
+    S3_BUCKET_NAME: z.string().optional(),
+    S3_ACCESS_KEY_ID: z.string().optional(),
+    S3_SECRET_ACCESS_KEY: z.string().optional(),
+    S3_REGION: z.string().optional(),
   })
   .superRefine((data, ctx) => {
     const isProd = data.NODE_ENV === 'production';
     const isStaging = data.NODE_ENV === 'staging';
     const isDev = data.NODE_ENV === 'development';
+
+    const effectiveBucket = data.STORAGE_BUCKET || data.S3_BUCKET_NAME;
+    const effectiveAccessKey = data.STORAGE_ACCESS_KEY_ID || data.S3_ACCESS_KEY_ID;
+    const effectiveSecretKey = data.STORAGE_SECRET_ACCESS_KEY || data.S3_SECRET_ACCESS_KEY;
 
     // Production safety requirements
     if (isProd) {
@@ -117,6 +145,73 @@ export const envSchema = z
           });
         }
       }
+
+      // Storage Credential Segregation (§FIND-S37-08)
+      if (data.STORAGE_PROVIDER === 's3' || data.STORAGE_PROVIDER === 'r2') {
+        if (!effectiveBucket || effectiveBucket.trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['STORAGE_BUCKET'],
+            message: 'STORAGE_BUCKET is required in production worker when object storage is enabled',
+          });
+        } else if (
+          effectiveBucket.toLowerCase().includes('staging') ||
+          effectiveBucket.toLowerCase().includes('dev') ||
+          effectiveBucket.toLowerCase().includes('test')
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['STORAGE_BUCKET'],
+            message: `CRITICAL ISOLATION ERROR: Production worker cannot use staging or test storage bucket ("${effectiveBucket}")`,
+          });
+        }
+
+        if (!effectiveAccessKey || effectiveAccessKey.trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['STORAGE_ACCESS_KEY_ID'],
+            message: 'STORAGE_ACCESS_KEY_ID is required in production worker for object storage',
+          });
+        }
+        if (!effectiveSecretKey || effectiveSecretKey.trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['STORAGE_SECRET_ACCESS_KEY'],
+            message: 'STORAGE_SECRET_ACCESS_KEY is required in production worker for object storage',
+          });
+        }
+      }
+
+      // Production Database & Redis Segregation
+      if (data.DATABASE_URL) {
+        const dbLower = data.DATABASE_URL.toLowerCase();
+        if (
+          dbLower.includes('staging') ||
+          dbLower.includes('localhost') ||
+          dbLower.includes('127.0.0.1')
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['DATABASE_URL'],
+            message: 'CRITICAL ISOLATION ERROR: Production worker DATABASE_URL cannot connect to staging or localhost database',
+          });
+        }
+      }
+
+      if (data.REDIS_URL) {
+        const redisLower = data.REDIS_URL.toLowerCase();
+        if (
+          redisLower.includes('staging') ||
+          redisLower.includes('localhost') ||
+          redisLower.includes('127.0.0.1')
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['REDIS_URL'],
+            message: 'CRITICAL ISOLATION ERROR: Production worker REDIS_URL cannot connect to staging or localhost Redis',
+          });
+        }
+      }
     } else if (isStaging) {
       if (!data.REDIS_URL || data.REDIS_URL.trim().length === 0) {
         ctx.addIssue({
@@ -135,6 +230,52 @@ export const envSchema = z
           });
         }
       }
+
+      // Staging isolation protections
+      if (effectiveBucket) {
+        const bucketLower = effectiveBucket.toLowerCase();
+        if (
+          bucketLower.includes('-prod') ||
+          bucketLower.includes('prod-') ||
+          bucketLower === 'mindvault-production' ||
+          bucketLower === 'mindvault-prod'
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['STORAGE_BUCKET'],
+            message: `CRITICAL ISOLATION ERROR: Staging worker cannot connect to production storage bucket ("${effectiveBucket}")`,
+          });
+        }
+      }
+
+      if (data.DATABASE_URL) {
+        const dbLower = data.DATABASE_URL.toLowerCase();
+        if (
+          dbLower.includes('prod-neon') ||
+          dbLower.includes('production') ||
+          dbLower.includes('prod_')
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['DATABASE_URL'],
+            message: 'CRITICAL ISOLATION ERROR: Staging worker DATABASE_URL cannot connect to production database instance',
+          });
+        }
+      }
+
+      if (data.REDIS_URL) {
+        const redisLower = data.REDIS_URL.toLowerCase();
+        if (
+          redisLower.includes('prod-redis') ||
+          redisLower.includes('production')
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['REDIS_URL'],
+            message: 'CRITICAL ISOLATION ERROR: Staging worker REDIS_URL cannot connect to production Redis cluster',
+          });
+        }
+      }
     }
 
     // Local Worker Safety Guard (§P0):
@@ -150,10 +291,29 @@ export const envSchema = z
         });
       }
     }
+
+    // Local Worker Database Safety Guard (§P0):
+    // When running in development mode, connecting to a remote/cloud database (e.g. Neon, AWS)
+    // is strictly prohibited unless explicitly authorized via DEV_ALLOW_REMOTE_DB=true.
+    if (isDev && data.DATABASE_URL && data.DATABASE_URL.trim().length > 0) {
+      if (!isLocalDatabase(data.DATABASE_URL) && !data.DEV_ALLOW_REMOTE_DB) {
+        const safeEndpoint = getSafeDatabaseEndpoint(data.DATABASE_URL);
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['DATABASE_URL'],
+          message: `CRITICAL SECURITY GUARD: Worker in development mode attempted to connect to remote database (${safeEndpoint.host}:${safeEndpoint.port}/${safeEndpoint.database}). Local worker development must target the local MindVault Docker database (localhost:5433). If this is intentional for remote staging testing, you must set DEV_ALLOW_REMOTE_DB=true.`,
+        });
+      }
+    }
   })
   .transform((data) => {
     return {
       ...data,
+      STORAGE_BUCKET: data.STORAGE_BUCKET || data.S3_BUCKET_NAME || undefined,
+      STORAGE_ENDPOINT: data.STORAGE_ENDPOINT || data.S3_ENDPOINT || undefined,
+      STORAGE_ACCESS_KEY_ID: data.STORAGE_ACCESS_KEY_ID || data.S3_ACCESS_KEY_ID || undefined,
+      STORAGE_SECRET_ACCESS_KEY: data.STORAGE_SECRET_ACCESS_KEY || data.S3_SECRET_ACCESS_KEY || undefined,
+      STORAGE_REGION: data.STORAGE_REGION !== 'auto' ? data.STORAGE_REGION : (data.S3_REGION || 'auto'),
       REDIS_URL:
         data.REDIS_URL && data.REDIS_URL.trim().length > 0
           ? data.REDIS_URL.trim()

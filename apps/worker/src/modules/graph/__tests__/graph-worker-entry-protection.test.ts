@@ -129,6 +129,8 @@ describe('MindVault Phase 6.4.5 — Stage B: Worker Entry Protection Suite', () 
   let mockRedis: any;
 
   beforeEach(() => {
+    delete process.env.AUTHORIZED_WORKSPACE_ID;
+    delete process.env.AUTHORIZED_WORKSPACE_IDS;
     dbState.documents.clear();
     dbState.chunks.clear();
     dbState.executeRawCalls.length = 0;

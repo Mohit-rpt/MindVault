@@ -1,3 +1,4 @@
+import readline from 'node:readline';
 import { WorkerService } from './worker.js';
 import { Logger } from './utils/logger.js';
 
@@ -13,33 +14,47 @@ if (typeof process.send === 'function') {
 }
 
 let shuttingDown = false;
+let initialSignal: string | null = null;
+let shutdownPromise: Promise<void> | null = null;
+
+const SHUTDOWN_TIMEOUT_MS = Number(process.env.WORKER_SHUTDOWN_TIMEOUT_MS) || 60000;
 
 async function handleSignal(signal: string): Promise<void> {
-  if (shuttingDown) return;
+  if (shuttingDown) {
+    logger.warn(
+      `Shutdown already in progress (initial signal: ${initialSignal || 'UNKNOWN'}). Ignoring duplicate signal: ${signal}`,
+    );
+    return shutdownPromise || Promise.resolve();
+  }
   shuttingDown = true;
+  initialSignal = signal;
 
   logger.info(`🛑 Worker received ${signal}. Commencing graceful shutdown...`);
 
-  // Unreferenced 60-second hard safety deadline to allow deep inference batches to finish
+  // Unreferenced hard safety deadline to allow in-flight chunk inference & cooperative deferral to finish
   const safetyTimer = setTimeout(() => {
-    logger.error('Graceful shutdown deadline exceeded (60s); forcing process termination');
+    logger.error(
+      `Graceful shutdown deadline exceeded (${SHUTDOWN_TIMEOUT_MS}ms); forcing process termination`,
+    );
     process.exit(1);
-  }, 60000);
+  }, SHUTDOWN_TIMEOUT_MS);
   safetyTimer.unref();
 
-  try {
-    await worker.stop();
-    clearTimeout(safetyTimer);
-    logger.info('Graceful shutdown completed successfully');
-    process.exit(0);
-  } catch (error) {
-    logger.error('❌ Error during worker shutdown:', error);
-    clearTimeout(safetyTimer);
-    process.exit(1);
-  }
-}
+  shutdownPromise = (async () => {
+    try {
+      await worker.stop(signal);
+      clearTimeout(safetyTimer);
+      logger.info(`Graceful shutdown completed successfully [Signal: ${signal}]`);
+      process.exit(0);
+    } catch (error) {
+      logger.error(`❌ Error during worker shutdown [Signal: ${signal}]:`, error);
+      clearTimeout(safetyTimer);
+      process.exit(1);
+    }
+  })();
 
-import readline from 'node:readline';
+  return shutdownPromise;
+}
 
 if (process.platform === 'win32') {
   const rl = readline.createInterface({

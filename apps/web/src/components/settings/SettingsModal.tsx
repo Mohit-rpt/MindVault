@@ -12,8 +12,11 @@ import {
   Sun,
   Moon,
   AlertCircle,
+  AlertTriangle,
   Loader2,
   Trash2,
+  CheckCircle2,
+  Mail,
 } from 'lucide-react';
 import type { ApiResponse, SessionDto, WorkspaceDto } from '@mindvault/shared';
 
@@ -37,18 +40,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [isUpdatingWorkspace, setIsUpdatingWorkspace] = useState(false);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  // Load workspace details & sessions when opened
+  // Email Verification & Account Lifecycle State
+  const [verificationStatus, setVerificationStatus] = useState<{
+    isVerified: boolean;
+    verifiedAt: string | null;
+  } | null>(null);
+  const [isResendingVerification, setIsResendingVerification] = useState(false);
+  const [resendFeedback, setResendFeedback] = useState<string | null>(null);
+
+  // Account Deletion State
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Load workspace details, sessions & verification status when opened
   useEffect(() => {
     if (!isOpen || !accessToken || !activeWorkspace) return;
 
     let mounted = true;
     async function loadData() {
       try {
-        const [wsRes, sesRes] = await Promise.all([
+        const [wsRes, sesRes, verRes] = await Promise.all([
           fetch(`/api/workspaces/${activeWorkspace?.id}`, {
             headers: { Authorization: `Bearer ${accessToken}` },
           }),
           fetch('/api/auth/sessions', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }),
+          fetch('/api/auth/verification-status', {
             headers: { Authorization: `Bearer ${accessToken}` },
           }),
         ]);
@@ -65,6 +85,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           const sesJson: ApiResponse<SessionDto[]> = await sesRes.json();
           if (sesJson.data) {
             setSessions(sesJson.data);
+          }
+        }
+
+        if (verRes.ok && mounted) {
+          const verJson = await verRes.json();
+          if (verJson.data) {
+            setVerificationStatus(verJson.data);
           }
         }
       } catch {
@@ -127,6 +154,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
       }
     } catch {
       setMessage({ text: 'Failed to revoke session.', type: 'error' });
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setIsResendingVerification(true);
+    setResendFeedback(null);
+    try {
+      const res = await fetch('/api/auth/verify-email/request', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setResendFeedback('Verification email dispatched. Please check your inbox.');
+      } else {
+        setResendFeedback(data.error?.message || 'Failed to dispatch verification email.');
+      }
+    } catch {
+      setResendFeedback('Failed to dispatch verification email.');
+    } finally {
+      setIsResendingVerification(false);
+    }
+  };
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletePassword) return;
+    setIsDeletingAccount(true);
+    setDeleteError(null);
+    try {
+      const res = await fetch('/api/auth/account', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ password: deletePassword }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || 'Failed to delete account');
+      }
+      setIsDeleteModalOpen(false);
+      onClose();
+      await logout();
+      window.location.href = '/login';
+    } catch (err: any) {
+      setDeleteError(err.message || 'Failed to delete account');
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -443,10 +524,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
             {/* 4. ACCOUNT TAB */}
             {activeTab === 'account' && user && (
               <div className="space-y-5">
-                <div className="p-3.5 rounded-xl border border-theme-border bg-theme-surface-secondary/30 space-y-1">
-                  <div className="text-[11px] text-theme-text-muted">Signed In As</div>
-                  <div className="text-sm font-medium text-theme-text">{user.email}</div>
-                  <div className="text-[11px] text-theme-text-secondary">User ID: {user.id}</div>
+                <div className="p-3.5 rounded-xl border border-theme-border bg-theme-surface-secondary/30 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-[11px] text-theme-text-muted">Signed In As</div>
+                      <div className="text-sm font-medium text-theme-text">{user.email}</div>
+                      <div className="text-[10px] font-mono text-theme-text-muted mt-0.5">User ID: {user.id}</div>
+                    </div>
+
+                    <div>
+                      {verificationStatus?.isVerified ? (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-xs font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>Verified</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-400 text-xs font-medium">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                          <span>Unverified</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {!verificationStatus?.isVerified && (
+                    <div className="pt-2 border-t border-theme-border/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+                      <p className="text-[11px] text-theme-text-secondary">
+                        Verify your email to enhance account protection and security.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleResendVerification}
+                        disabled={isResendingVerification}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg bg-theme-surface border border-theme-border hover:bg-theme-surface-secondary text-theme-text transition-colors flex items-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isResendingVerification ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin text-theme-accent" />
+                            <span>Sending...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mail className="w-3 h-3 text-theme-accent" />
+                            <span>Resend Verification</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {resendFeedback && (
+                    <p className="text-[11px] text-theme-accent mt-1">{resendFeedback}</p>
+                  )}
                 </div>
 
                 <div className="space-y-2">
@@ -487,9 +616,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 <div className="pt-2 border-t border-theme-border/60">
                   <button
                     onClick={logout}
-                    className="w-full py-2 px-3 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors font-medium text-xs text-center"
+                    className="w-full py-2 px-3 rounded-xl border border-theme-border hover:bg-theme-surface-secondary transition-colors font-medium text-xs text-center text-theme-text"
                   >
                     Sign Out of MindVault
+                  </button>
+                </div>
+
+                {/* Danger Zone */}
+                <div className="p-3.5 rounded-xl border border-rose-500/25 bg-rose-500/5 space-y-2">
+                  <div>
+                    <h5 className="text-xs font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Danger Zone</span>
+                    </h5>
+                    <p className="text-[11px] text-theme-text-secondary mt-0.5">
+                      Permanently delete your account and all personal workspace data.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDeleteModalOpen(true);
+                      setDeleteError(null);
+                      setDeletePassword('');
+                    }}
+                    className="py-1.5 px-3 rounded-xl border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors font-medium text-xs cursor-pointer"
+                  >
+                    Delete Account...
                   </button>
                 </div>
               </div>
@@ -497,6 +651,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           </div>
         </div>
       </div>
+
+      {/* Account Deletion Confirmation Dialog */}
+      {isDeleteModalOpen && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-fadeIn">
+          <div className="w-full max-w-md bg-theme-surface border border-rose-500/30 rounded-2xl p-6 shadow-2xl space-y-4 text-theme-text">
+            <div className="flex items-center gap-2.5 text-rose-600 dark:text-rose-400">
+              <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/20">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-base font-semibold font-serif">Permanently Delete Account?</h4>
+                <p className="text-xs text-theme-text-muted">This action is irreversible.</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-theme-text-secondary leading-relaxed">
+              Deleting your account will immediately and permanently erase all personal workspaces, documents, embeddings, search indexes, knowledge graph relationships, and chat history.
+            </p>
+
+            {deleteError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleDeleteAccount} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-theme-text mb-1.5">
+                  Confirm Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  placeholder="Enter your current password"
+                  className="w-full px-3 py-2 bg-theme-surface-secondary border border-theme-border rounded-xl text-xs text-theme-text placeholder-theme-text-muted focus:outline-none focus:border-rose-500 transition-colors"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsDeleteModalOpen(false)}
+                  disabled={isDeletingAccount}
+                  className="px-3.5 py-2 rounded-xl border border-theme-border text-xs font-medium text-theme-text hover:bg-theme-surface-secondary transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isDeletingAccount || !deletePassword}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  {isDeletingAccount ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Deleting Account...</span>
+                    </>
+                  ) : (
+                    <span>Permanently Delete</span>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -13,7 +13,7 @@
 
 ## 1. Executive Summary
 
-Subtask 6.6.3.1 has been implemented and verified in strict accordance with [`PHASE_6_6_3_IMPLEMENTATION_PLAN.md`](./PHASE_6_6_3_IMPLEMENTATION_PLAN.md) and [`PHASE_6_6_3_READINESS_AUDIT.md`](./PHASE_6_6_3_READINESS_AUDIT.md).
+Subtask 6.6.3.1 has been implemented and verified in strict accordance with [`PHASE_6_6_3_IMPLEMENTATION_PLAN.md`](../legacy-plans/PHASE_6_6_3_IMPLEMENTATION_PLAN.md) and [`PHASE_6_6_3_READINESS_AUDIT.md`](../audits/PHASE_6_6_3_READINESS_AUDIT.md).
 
 This subtask establishes the strongly typed representations for knowledge graph evidence propositions in retrieved contexts, extends shared interfaces with graph relation provenance, and implements locale-independent UTF-16 code-point and natural numeric comparison utilities. These utilities guarantee 100% deterministic, byte-for-byte identical sorting across disparate Node.js runtimes and operating systems.
 
@@ -246,7 +246,7 @@ All existing module suites were executed to verify backward compatibility:
 
 ## 6. Deviations & Unresolved Issues
 
-- **Deviations:** None. Implementation matches [`PHASE_6_6_3_IMPLEMENTATION_PLAN.md`](./PHASE_6_6_3_IMPLEMENTATION_PLAN.md) exactly.
+- **Deviations:** None. Implementation matches [`PHASE_6_6_3_IMPLEMENTATION_PLAN.md`](../legacy-plans/PHASE_6_6_3_IMPLEMENTATION_PLAN.md) exactly.
 - **Unresolved Issues:** None.
 
 ---

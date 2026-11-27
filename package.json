@@ -32,6 +32,7 @@
     "redis:smoke": "tsx scripts/test-redis-connection.ts",
     "test:e2e:worker": "tsx scripts/verify-api-worker-e2e.ts",
     "worker:preflight": "tsx scripts/verify-worker-preflight.ts",
+    "audit:stale-jobs": "tsx scripts/audit-stale-jobs.ts",
     "worker:dev": "pnpm --filter @mindvault/worker dev",
     "worker:start": "pnpm --filter @mindvault/worker start",
     "companion:dev": "pnpm --filter @mindvault/companion dev",

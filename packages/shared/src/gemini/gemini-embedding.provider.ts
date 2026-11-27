@@ -14,7 +14,7 @@
  */
 
 import { GoogleGenAI } from '@google/genai';
-import type { EmbeddingProvider } from '../types.js';
+import type { EmbeddingProvider, GenerateEmbeddingsOptions } from '../types.js';
 
 export interface GeminiEmbeddingConfig {
   /**
@@ -131,6 +131,13 @@ export class GeminiVectorIntegrityError extends GeminiEmbeddingError {
   constructor(message: string) {
     super(message, { code: 'VECTOR_INTEGRITY_VIOLATION', isRetryable: false });
     this.name = 'GeminiVectorIntegrityError';
+  }
+}
+
+export class EmbeddingAbortedError extends GeminiEmbeddingError {
+  constructor(message = 'Embedding generation aborted by caller signal') {
+    super(message, { code: 'EMBEDDING_ABORTED', isRetryable: false });
+    this.name = 'EmbeddingAbortedError';
   }
 }
 
@@ -298,9 +305,17 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
    * Generates embeddings for a batch of texts with safe chunking, 1:1 order preservation,
    * bounded retries, and defense-in-depth numerical validation.
    */
-  public async generateEmbeddings(texts: string[]): Promise<number[][]> {
+  public async generateEmbeddings(
+    texts: string[],
+    options?: GenerateEmbeddingsOptions,
+  ): Promise<number[][]> {
     if (!Array.isArray(texts)) {
       throw new GeminiInvalidRequestError('Input texts must be an array of strings.');
+    }
+
+    const callerSignal = options?.signal;
+    if (callerSignal?.aborted) {
+      throw new EmbeddingAbortedError();
     }
 
     if (texts.length === 0) {
@@ -318,8 +333,11 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
 
     // Process sequentially in batches to respect rate limits and bounded concurrency
     for (let offset = 0; offset < texts.length; offset += this.maxBatchSize) {
+      if (callerSignal?.aborted) {
+        throw new EmbeddingAbortedError();
+      }
       const batchSlice = texts.slice(offset, offset + this.maxBatchSize);
-      const batchVectors = await this.executeBatchWithRetry(batchSlice);
+      const batchVectors = await this.executeBatchWithRetry(batchSlice, callerSignal);
 
       if (batchVectors.length !== batchSlice.length) {
         throw new GeminiVectorIntegrityError(
@@ -336,20 +354,32 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
   /**
    * Compatibility alias for embedBatch
    */
-  public async embedBatch(texts: string[]): Promise<number[][]> {
-    return this.generateEmbeddings(texts);
+  public async embedBatch(
+    texts: string[],
+    options?: GenerateEmbeddingsOptions,
+  ): Promise<number[][]> {
+    return this.generateEmbeddings(texts, options);
   }
 
   /**
    * Executes a single batch of texts against the Gemini API with bounded retries and exponential backoff
    */
-  private async executeBatchWithRetry(texts: string[]): Promise<number[][]> {
+  private async executeBatchWithRetry(
+    texts: string[],
+    callerSignal?: AbortSignal,
+  ): Promise<number[][]> {
     let lastError: unknown = null;
 
     for (let attempt = 1; attempt <= this.maxRetries; attempt++) {
+      if (callerSignal?.aborted) {
+        throw new EmbeddingAbortedError();
+      }
       try {
-        return await this.callGeminiEmbedApi(texts);
+        return await this.callGeminiEmbedApi(texts, callerSignal);
       } catch (err: unknown) {
+        if (err instanceof EmbeddingAbortedError || callerSignal?.aborted) {
+          throw err instanceof EmbeddingAbortedError ? err : new EmbeddingAbortedError();
+        }
         const classified = this.classifyError(err);
         lastError = classified;
 
@@ -366,24 +396,56 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
         const jitter = 0.8 + Math.random() * 0.4;
         const delayMs = Math.round(exponentialDelay * jitter);
 
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        await this.sleepWithAbort(delayMs, callerSignal);
       }
     }
 
     throw lastError;
   }
 
+  private sleepWithAbort(delayMs: number, callerSignal?: AbortSignal): Promise<void> {
+    if (callerSignal?.aborted) {
+      return Promise.reject(new EmbeddingAbortedError());
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        callerSignal?.removeEventListener('abort', onAbort);
+        reject(new EmbeddingAbortedError());
+      };
+      const timer = setTimeout(() => {
+        callerSignal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, delayMs);
+      callerSignal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   /**
    * Dispatches the API request to GoogleGenAI models.embedContent
    */
-  private async callGeminiEmbedApi(texts: string[]): Promise<number[][]> {
+  private async callGeminiEmbedApi(
+    texts: string[],
+    callerSignal?: AbortSignal,
+  ): Promise<number[][]> {
+    if (callerSignal?.aborted) {
+      throw new EmbeddingAbortedError();
+    }
+
     const controller = new AbortController();
+    const onCallerAbort = () => controller.abort();
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
     const timeoutHandle = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
+      const contents =
+        texts.length === 1
+          ? texts[0]
+          : texts.map((text) => ({ role: 'user', parts: [{ text }] }));
+
       const response = (await this.client.models.embedContent({
         model: this.modelName,
-        contents: texts.length === 1 ? texts[0] : (texts as any),
+        contents,
         config: {
           outputDimensionality: this.dimension,
           abortSignal: controller.signal,
@@ -394,7 +456,9 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
         values?: number[][];
       };
 
-      clearTimeout(timeoutHandle);
+      if (callerSignal?.aborted) {
+        throw new EmbeddingAbortedError();
+      }
 
       // Handle both single-result and batch-result response structures from @google/genai
       const rawVectors: unknown[] = [];
@@ -426,8 +490,13 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
         validateAndNormalizeVector(vec, this.dimension, this.unitNormTolerance),
       );
     } catch (err: unknown) {
-      clearTimeout(timeoutHandle);
+      if (callerSignal?.aborted && !(err instanceof EmbeddingAbortedError)) {
+        throw new EmbeddingAbortedError();
+      }
       throw err;
+    } finally {
+      clearTimeout(timeoutHandle);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
     }
   }
 

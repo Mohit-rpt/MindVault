@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { prisma } from '../../../lib/prisma.js';
 import type { Prisma } from '@prisma/client';
 import type {
@@ -10,6 +11,7 @@ import type {
   GraphEntityRecord,
   GraphAliasRecord,
   GraphRelationRecord,
+  UpsertAliasResult,
 } from './graph.repository.interface.js';
 
 export class GraphRepository implements IGraphRepository {
@@ -124,18 +126,125 @@ export class GraphRepository implements IGraphRepository {
     };
   }
 
-  async createAlias(input: CreateAliasInput): Promise<GraphAliasRecord> {
-    const alias = await this.client.graphEntityAlias.create({
-      data: {
-        workspaceId: input.workspaceId,
-        entityId: input.entityId,
-        alias: input.alias,
-        normalizedAlias: input.normalizedAlias,
-        aliasType: input.aliasType ?? 'SYNONYM',
+  async upsertAlias(input: CreateAliasInput): Promise<UpsertAliasResult> {
+    // 1. Check if the alias already exists within the workspace
+    const existing = await this.client.graphEntityAlias.findUnique({
+      where: {
+        workspaceId_normalizedAlias: {
+          workspaceId: input.workspaceId,
+          normalizedAlias: input.normalizedAlias,
+        },
       },
     });
 
-    return alias;
+    if (existing) {
+      if (existing.entityId === input.entityId) {
+        return {
+          alias: existing,
+          status: 'ALREADY_EXISTS_SAME_ENTITY',
+        };
+      }
+      return {
+        alias: existing,
+        status: 'CONFLICT_DIFFERENT_ENTITY',
+      };
+    }
+
+    // 2. Conflict-safe insert with ON CONFLICT DO NOTHING to prevent concurrent race condition aborts
+    if (typeof this.client.$queryRaw === 'function') {
+      try {
+        const id = crypto.randomUUID();
+        const inserted = await this.client.$queryRaw<Array<GraphAliasRecord>>`
+          INSERT INTO "graph_entity_aliases" (
+            "id",
+            "workspace_id",
+            "entity_id",
+            "alias",
+            "normalized_alias",
+            "alias_type",
+            "created_at"
+          ) VALUES (
+            ${id},
+            ${input.workspaceId},
+            ${input.entityId},
+            ${input.alias},
+            ${input.normalizedAlias},
+            ${input.aliasType ?? 'SYNONYM'},
+            clock_timestamp()
+          )
+          ON CONFLICT ("workspace_id", "normalized_alias") DO NOTHING
+          RETURNING
+            "id",
+            "workspace_id" AS "workspaceId",
+            "entity_id" AS "entityId",
+            "alias",
+            "normalized_alias" AS "normalizedAlias",
+            "alias_type" AS "aliasType",
+            "created_at" AS "createdAt";
+        `;
+
+        if (inserted && inserted.length > 0) {
+          return {
+            alias: inserted[0],
+            status: 'CREATED',
+          };
+        }
+      } catch (err: any) {
+        // Fallback for mock environments without SQL engine
+        if (!this.client.graphEntityAlias?.create) {
+          throw err;
+        }
+      }
+    }
+
+    // 3. Handle concurrent winner or mock fallback
+    const recheck = await this.client.graphEntityAlias.findUnique({
+      where: {
+        workspaceId_normalizedAlias: {
+          workspaceId: input.workspaceId,
+          normalizedAlias: input.normalizedAlias,
+        },
+      },
+    });
+
+    if (recheck) {
+      if (recheck.entityId === input.entityId) {
+        return {
+          alias: recheck,
+          status: 'ALREADY_EXISTS_SAME_ENTITY',
+        };
+      }
+      return {
+        alias: recheck,
+        status: 'CONFLICT_DIFFERENT_ENTITY',
+      };
+    }
+
+    // Fallback for mock client implementations without raw SQL
+    if (this.client.graphEntityAlias?.create) {
+      const created = await this.client.graphEntityAlias.create({
+        data: {
+          workspaceId: input.workspaceId,
+          entityId: input.entityId,
+          alias: input.alias,
+          normalizedAlias: input.normalizedAlias,
+          aliasType: input.aliasType ?? 'SYNONYM',
+        },
+      });
+      return {
+        alias: created,
+        status: 'CREATED',
+      };
+    }
+
+    throw new Error(
+      `Failed to upsert alias "${input.normalizedAlias}" in workspace ${input.workspaceId}`,
+    );
+  }
+
+  async createAlias(input: CreateAliasInput): Promise<GraphAliasRecord> {
+    const result = await this.upsertAlias(input);
+    return result.alias;
   }
 
   async createRelation(input: CreateRelationInput): Promise<GraphRelationRecord> {

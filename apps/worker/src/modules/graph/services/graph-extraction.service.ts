@@ -29,6 +29,8 @@ import {
 export interface GraphExtractionServiceOptions {
   graphRepo?: IGraphRepository;
   provider?: IKnowledgeExtractionProvider;
+  transactionTimeoutMs?: number;
+  transactionMaxWaitMs?: number;
 }
 
 export interface PersistChunkExtractionInput {
@@ -40,7 +42,7 @@ export interface PersistChunkExtractionInput {
   content: string;
   extractionRunId: string;
   workerToken: string;
-  expectedLeaseGeneration?: bigint | number;
+  expectedLeaseGeneration: bigint | number;
   chunkManifestHash: string;
   rawExtraction: KnowledgeExtractionResponse;
   previousCheckpoint?: GraphChunkCheckpoint;
@@ -64,12 +66,16 @@ export class GraphExtractionService {
   private readonly provider: IKnowledgeExtractionProvider;
   private readonly entityResolver: EntityResolver;
   private readonly relationResolver: RelationResolver;
+  private readonly transactionTimeoutMs: number;
+  private readonly transactionMaxWaitMs: number;
 
   constructor(options?: GraphExtractionServiceOptions) {
     this.graphRepo = options?.graphRepo || graphRepository;
     this.provider = options?.provider || createExtractionProvider();
     this.entityResolver = new EntityResolver(this.graphRepo);
     this.relationResolver = new RelationResolver(this.graphRepo);
+    this.transactionTimeoutMs = options?.transactionTimeoutMs ?? 60000;
+    this.transactionMaxWaitMs = options?.transactionMaxWaitMs ?? 15000;
   }
 
   /**
@@ -170,12 +176,25 @@ export class GraphExtractionService {
       );
     }
 
-    if (input.expectedLeaseGeneration !== undefined && doc.graphLeaseGeneration != null) {
-      if (BigInt(doc.graphLeaseGeneration) !== BigInt(input.expectedLeaseGeneration)) {
-        throw new ExtractionFencedError(
-          `Worker fenced: lease generation mismatch (expected ${input.expectedLeaseGeneration}, found ${doc.graphLeaseGeneration})`,
-        );
-      }
+    if (input.expectedLeaseGeneration === undefined || input.expectedLeaseGeneration === null) {
+      throw new ExtractionFencedError(
+        'Worker fenced: expectedLeaseGeneration is mandatory for fenced chunk persistence',
+      );
+    }
+
+    let expectedGenBigInt: bigint;
+    try {
+      expectedGenBigInt = BigInt(input.expectedLeaseGeneration);
+    } catch {
+      throw new ExtractionFencedError(
+        `Worker fenced: invalid expectedLeaseGeneration value: ${input.expectedLeaseGeneration}`,
+      );
+    }
+
+    if (doc.graphLeaseGeneration == null || BigInt(doc.graphLeaseGeneration) !== expectedGenBigInt) {
+      throw new ExtractionFencedError(
+        `Worker fenced: lease generation mismatch (expected ${expectedGenBigInt}, found ${doc.graphLeaseGeneration})`,
+      );
     }
 
     if (['COMPLETED', 'FAILED', 'PARTIAL'].includes(doc.graphStatus || '')) {
@@ -392,13 +411,14 @@ export class GraphExtractionService {
           to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
         ),
         '{graphLeaseExpiresAt}',
-        to_jsonb(to_char((clock_timestamp() + INTERVAL '60 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+        to_jsonb(to_char((clock_timestamp() + INTERVAL '120 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
       ),
       "updatedAt" = clock_timestamp()
       WHERE id = ${input.documentId}
         AND "workspaceId" = ${input.workspaceId}
         AND metadata->>'extractionRunId' = ${input.extractionRunId}
         AND metadata->>'graphWorkerToken' = ${input.workerToken}
+        AND (metadata->>'graphLeaseGeneration')::bigint = ${expectedGenBigInt}::bigint
         AND (metadata->>'graphStatus' = 'PROCESSING' OR metadata->>'graphStatus' = 'QUEUED')
         AND (metadata->>'graphLeaseExpiresAt')::timestamptz > clock_timestamp();
     `;
@@ -456,13 +476,21 @@ export class GraphExtractionService {
     });
 
     // 2. If extractionRunId and workerToken are provided, use atomic transaction persistence
-    if (
-      context?.extractionRunId &&
-      context?.workerToken &&
-      context.chunkIndex !== undefined &&
-      context.totalChunks !== undefined &&
-      context.chunkManifestHash
-    ) {
+    if (context?.extractionRunId || context?.workerToken) {
+      if (
+        !context?.extractionRunId ||
+        !context?.workerToken ||
+        context.chunkIndex === undefined ||
+        context.totalChunks === undefined ||
+        !context.chunkManifestHash ||
+        context.expectedLeaseGeneration === undefined ||
+        context.expectedLeaseGeneration === null
+      ) {
+        throw new ExtractionFencedError(
+          'Worker fenced: transactional extraction context incomplete (extractionRunId, workerToken, expectedLeaseGeneration, chunkIndex, totalChunks, and chunkManifestHash are all required)',
+        );
+      }
+
       const persistResult = await prisma.$transaction(
         async (tx) => {
           return await this.persistChunkExtraction(tx, {
@@ -474,15 +502,15 @@ export class GraphExtractionService {
             content,
             extractionRunId: context.extractionRunId!,
             workerToken: context.workerToken!,
-            expectedLeaseGeneration: context.expectedLeaseGeneration,
+            expectedLeaseGeneration: context.expectedLeaseGeneration!,
             chunkManifestHash: context.chunkManifestHash!,
             rawExtraction: validatedSchema,
             previousCheckpoint: context.previousCheckpoint,
           });
         },
         {
-          maxWait: 5000,
-          timeout: 15000,
+          maxWait: this.transactionMaxWaitMs,
+          timeout: this.transactionTimeoutMs,
           isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         },
       );

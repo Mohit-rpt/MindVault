@@ -1,5 +1,6 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
+import { getSafeDatabaseEndpoint, getSafeRedisEndpoint } from '@mindvault/shared';
 import { ConversationRepository } from './modules/conversations/repositories/conversation.repository.js';
 import { documentQueue } from './modules/document/document.queue.js';
 import { graphExtractionQueue } from './modules/graph/queue/graph-extraction.queue.js';
@@ -8,9 +9,13 @@ import { closeApiRedisClient } from './lib/redis.js';
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
+  const dbInfo = getSafeDatabaseEndpoint(env.DATABASE_URL);
+  const redisInfo = getSafeRedisEndpoint(env.REDIS_URL);
   console.log(`🚀 MindVault API server running on http://localhost:${env.PORT}`);
   console.log(`📊 Health endpoint: http://localhost:${env.PORT}/api/health`);
   console.log(`⚙️ Environment: ${env.NODE_ENV}`);
+  console.log(`🔌 Database: ${dbInfo.host}:${dbInfo.port}/${dbInfo.database} (${dbInfo.isLocal ? 'local Docker' : 'remote'})`);
+  console.log(`📦 Redis: ${redisInfo.host}:${redisInfo.port} (${redisInfo.isTls ? 'TLS' : 'plain'})`);
 
   // Reconcile any orphaned messages left in STREAMING or PENDING status from an earlier process crash
   ConversationRepository.reconcileOrphanedMessages()
@@ -20,7 +25,8 @@ const server = app.listen(env.PORT, () => {
       }
     })
     .catch((err) => {
-      console.warn('⚠️ Failed to reconcile orphaned messages on startup:', err);
+      const sanitized = err instanceof Error ? err.message.replace(/:\/\/[^@]+@/, '://***@') : String(err);
+      console.warn(`⚠️ Failed to reconcile orphaned messages on startup [${(err as { code?: string })?.code || 'DATABASE_ERROR'}]:`, sanitized);
     });
 });
 

@@ -106,6 +106,15 @@ export class ConversationRAGService {
 
     let accumulatedText = '';
     let completedAssistantMessage: ChatMessageDto | null = null;
+    let terminalFinishReason: string | undefined;
+    let terminalUsageMetadata:
+      | {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          thoughtsTokenCount?: number;
+          totalTokenCount?: number;
+        }
+      | undefined;
 
     try {
       // 4. Fetch bounded recent history for context (excluding the current turn)
@@ -198,14 +207,22 @@ export class ConversationRAGService {
       const stream = provider.generateStream(userPrompt, {
         systemPrompt,
         temperature: request.generation?.temperature ?? env.LLM_TEMPERATURE ?? 0.2,
-        maxTokens: request.generation?.maxOutputTokens ?? env.LLM_MAX_OUTPUT_TOKENS ?? 512,
+        maxTokens: request.generation?.maxOutputTokens ?? env.LLM_MAX_OUTPUT_TOKENS ?? 1024,
         image: request.image,
+        thinkingConfig: request.generation?.thinkingConfig,
         signal: abortSignal,
       });
 
       for await (const chunk of stream) {
         if (abortSignal?.aborted) {
           throw new Error('CLIENT_ABORTED');
+        }
+
+        if (chunk.finishReason) {
+          terminalFinishReason = chunk.finishReason;
+        }
+        if (chunk.usageMetadata) {
+          terminalUsageMetadata = chunk.usageMetadata;
         }
 
         if (chunk.text) {
@@ -220,7 +237,38 @@ export class ConversationRAGService {
 
       // FINDING-5: Prevent empty assistant messages from becoming successful COMPLETED responses
       if (accumulatedText.trim().length === 0) {
-        throw new Error('Model produced an empty generation response.');
+        // Structured, user-safe diagnostic log (NO prompts, NO private document content)
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            event: 'GENERATION_FAILURE',
+            provider: provider.providerName,
+            model: provider.modelName,
+            finishReason: terminalFinishReason ?? 'UNKNOWN',
+            visibleTextLength: 0,
+            usageMetadata: terminalUsageMetadata,
+            sessionId,
+            assistantMessageId: assistantMessage.id,
+          }),
+        );
+
+        const reasonUpper = terminalFinishReason?.toUpperCase();
+        let message = 'Model produced an empty generation response.';
+        if (reasonUpper === 'MAX_TOKENS') {
+          message =
+            'Generation reached maximum output token limit before producing an answer. (Reason: MAX_TOKENS)';
+        } else if (reasonUpper === 'SAFETY') {
+          message = 'Generation was blocked by content safety filters. (Reason: SAFETY)';
+        } else if (reasonUpper === 'RECITATION') {
+          message = 'Generation was blocked by recitation policy. (Reason: RECITATION)';
+        } else if (terminalFinishReason && reasonUpper !== 'STOP') {
+          message = `Model produced an empty generation response. (Reason: ${terminalFinishReason})`;
+        }
+
+        const emptyError = new Error(message);
+        (emptyError as any).finishReason = terminalFinishReason;
+        (emptyError as any).usageMetadata = terminalUsageMetadata;
+        throw emptyError;
       }
 
       const generationDurationMs = Math.round((performance.now() - genStart) * 100) / 100;
@@ -247,6 +295,8 @@ export class ConversationRAGService {
             contextualQuery: queryContext.contextualQuery,
             wasRewritten: queryContext.wasRewritten,
             focusEntities: queryContext.focusEntities ?? [],
+            ...(terminalFinishReason ? { finishReason: terminalFinishReason } : {}),
+            ...(terminalUsageMetadata ? { usageMetadata: terminalUsageMetadata } : {}),
             ...(context.graphRelations
               ? { graphRelationsCount: context.graphRelations.length }
               : {}),
@@ -279,7 +329,7 @@ export class ConversationRAGService {
       yield {
         type: 'done',
         message: completedAssistantMessage,
-        finishReason: 'stop',
+        finishReason: terminalFinishReason ?? 'stop',
         metadata: {
           totalMs,
           generationDurationMs,
@@ -303,6 +353,9 @@ export class ConversationRAGService {
           ? err.message
           : 'Generation error';
 
+      const finishReason = (err as any)?.finishReason ?? terminalFinishReason;
+      const usageMetadata = (err as any)?.usageMetadata ?? terminalUsageMetadata;
+
       // Ensure assistant message is NEVER left as STREAMING
       await ConversationRepository.updateMessage(assistantMessage.id, sessionId, {
         content: accumulatedText.length > 0 ? accumulatedText : errorMessage,
@@ -310,6 +363,8 @@ export class ConversationRAGService {
         metadata: {
           error: errorMessage,
           cancelled: isAbort,
+          ...(finishReason ? { finishReason } : {}),
+          ...(usageMetadata ? { usageMetadata } : {}),
         },
         completedAt: new Date(),
       }).catch((dbErr) => {

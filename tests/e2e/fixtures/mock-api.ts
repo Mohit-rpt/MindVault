@@ -90,7 +90,7 @@ export async function setupMockApi(page: Page, options: MockApiOptions = {}) {
   const user = options.user || DEFAULT_USER;
   const workspaces = options.workspaces || [DEFAULT_WORKSPACE, SECONDARY_WORKSPACE];
   let documents = options.documents ? [...options.documents] : [...DEFAULT_DOCUMENTS];
-  let conversations = options.conversations ? [...options.conversations] : [];
+  const conversations = options.conversations ? [...options.conversations] : [];
   const rateLimited = new Set(options.rateLimitEndpoints || []);
   const quotaExceeded = new Set(options.quotaExceededEndpoints || []);
 
@@ -487,14 +487,20 @@ export async function setupMockApi(page: Page, options: MockApiOptions = {}) {
         body: JSON.stringify({
           success: true,
           data: {
+            centerEntityId: 'ent-1',
+            depth: 1,
+            totalNodes: 4,
+            totalEdges: 3,
             nodes: [
-              { id: 'ent-1', canonicalName: 'MindVault Core', entityType: 'CONCEPT', degree: 5 },
-              { id: 'ent-2', canonicalName: 'Gemini 3.5 Flash', entityType: 'MODEL', degree: 3 },
-              { id: 'ent-3', canonicalName: 'pgvector Cosine', entityType: 'DATABASE', degree: 4 },
+              { id: 'ent-1', label: 'MindVault Core', canonicalName: 'MindVault Core', entityType: 'CONCEPT', degree: 5, depth: 0, description: 'Core architecture' },
+              { id: 'ent-2', label: 'Gemini 3.5 Flash', canonicalName: 'Gemini 3.5 Flash', entityType: 'TECHNOLOGY', degree: 3, depth: 1, description: 'AI LLM' },
+              { id: 'ent-3', label: 'pgvector Cosine', canonicalName: 'pgvector Cosine', entityType: 'TECHNOLOGY', degree: 4, depth: 1, description: 'Vector store' },
+              { id: 'ent-4', label: 'BullMQ Worker', canonicalName: 'BullMQ Worker', entityType: 'TECHNOLOGY', degree: 3, depth: 1, description: 'Job queue' },
             ],
             edges: [
-              { id: 'rel-1', sourceEntityId: 'ent-1', targetEntityId: 'ent-2', relationType: 'USES_MODEL', confidence: 0.95 },
-              { id: 'rel-2', sourceEntityId: 'ent-1', targetEntityId: 'ent-3', relationType: 'STORES_IN', confidence: 0.9 },
+              { id: 'rel-1', source: 'ent-1', target: 'ent-2', label: 'USES_MODEL', relationType: 'USES_MODEL', weight: 1, confidence: 0.95, evidenceCount: 3, description: 'MindVault uses Gemini' },
+              { id: 'rel-2', source: 'ent-1', target: 'ent-3', label: 'STORES_IN', relationType: 'STORES_IN', weight: 1, confidence: 0.9, evidenceCount: 2, description: 'MindVault stores in pgvector' },
+              { id: 'rel-3', source: 'ent-1', target: 'ent-4', label: 'DELEGATES_TO', relationType: 'DELEGATES_TO', weight: 1, confidence: 0.88, evidenceCount: 2, description: 'MindVault delegates ingestion to BullMQ' },
             ],
           },
         }),

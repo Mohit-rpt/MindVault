@@ -341,7 +341,7 @@ describe('MindVault Phase 7.2.1 — Cloud Worker Multi-Workspace Queue Verificat
       const localWorker = new WorkerService(mockPipeline);
 
       try {
-        await localWorker.start({ forceLiveBullMQ: true });
+        await localWorker.start({ forceLiveBullMQ: true, skipWorkspaceValidation: true });
 
         // Verify local worker is registered ONLY for Workspace A
         expect(localWorker.getRegisteredWorkspaces()).toEqual([wsAlpha]);

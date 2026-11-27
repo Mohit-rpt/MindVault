@@ -15,7 +15,7 @@
  * 8. Credential hygiene: masks API keys in all logs, health checks, and error envelopes.
  */
 
-import { GoogleGenAI, type PartUnion } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type PartUnion } from '@google/genai';
 import type {
   LLMProvider,
   LLMProviderInfo,
@@ -41,6 +41,7 @@ export {
   GeminiServiceUnavailableError,
   GeminiInvalidRequestError,
   maskGeminiApiKey,
+  ThinkingLevel,
 };
 
 export interface GeminiGenerationConfig {
@@ -86,6 +87,18 @@ export interface GeminiGenerationConfig {
   defaultMaxOutputTokens?: number;
 
   /**
+   * Optional model-specific thinking budget in tokens (Gemini 2.5 family).
+   * 0 disables thinking. Defaults to process.env.GEMINI_THINKING_BUDGET.
+   */
+  thinkingBudget?: number;
+
+  /**
+   * Optional model-specific thinking level (Gemini 3 family).
+   * Defaults to process.env.GEMINI_THINKING_LEVEL or ThinkingLevel.LOW.
+   */
+  thinkingLevel?: ThinkingLevel;
+
+  /**
    * Optional custom client instance for dependency injection and mocking in tests.
    */
   client?: GoogleGenAI;
@@ -102,6 +115,8 @@ export class GeminiGenerationProvider implements LLMProvider {
   private readonly maxRetryDelayMs: number;
   private readonly defaultTemperature: number;
   private readonly defaultMaxOutputTokens: number;
+  private readonly configThinkingBudget?: number;
+  private readonly configThinkingLevel?: ThinkingLevel;
   private readonly client: GoogleGenAI;
 
   constructor(config?: GeminiGenerationConfig) {
@@ -132,6 +147,19 @@ export class GeminiGenerationProvider implements LLMProvider {
     this.defaultMaxOutputTokens =
       config?.defaultMaxOutputTokens ??
       (process.env.LLM_MAX_OUTPUT_TOKENS ? parseInt(process.env.LLM_MAX_OUTPUT_TOKENS, 10) : 1024);
+
+    this.configThinkingBudget =
+      config?.thinkingBudget ??
+      (process.env.GEMINI_THINKING_BUDGET !== undefined
+        ? parseInt(process.env.GEMINI_THINKING_BUDGET, 10)
+        : undefined);
+
+    this.configThinkingLevel =
+      config?.thinkingLevel ??
+      (process.env.GEMINI_THINKING_LEVEL
+        ? (ThinkingLevel[process.env.GEMINI_THINKING_LEVEL.toUpperCase() as keyof typeof ThinkingLevel] ||
+           (process.env.GEMINI_THINKING_LEVEL as ThinkingLevel))
+        : undefined);
 
     if (config?.client) {
       this.client = config.client;
@@ -184,6 +212,64 @@ export class GeminiGenerationProvider implements LLMProvider {
 
     parts.push(prompt);
     return parts;
+  }
+
+  /**
+   * Resolves model-aware thinking configuration based on the model family and SDK capabilities.
+   * - Gemini 3 family (e.g. gemini-3.5-flash, gemini-3.8-flash): uses thinkingLevel (defaults to LOW for document-chat).
+   * - Gemini 2.5 family (excluding flash-lite): uses thinkingBudget (defaults to 0 to prevent thought token starvation).
+   * - Flash-lite / Gemini 1.5 / unknown: returns undefined so no unsupported parameters are passed.
+   */
+  public getThinkingConfigForModel(
+    modelName: string,
+    callOptions?: LLMGenerateOptions,
+  ): { thinkingLevel?: ThinkingLevel; thinkingBudget?: number } | undefined {
+    // 1. Explicit caller override via options takes precedence if provided
+    if (callOptions?.thinkingConfig) {
+      const { thinkingBudget, thinkingLevel } = callOptions.thinkingConfig;
+      if (thinkingLevel !== undefined) {
+        const parsedLevel =
+          ThinkingLevel[thinkingLevel.toUpperCase() as keyof typeof ThinkingLevel] ||
+          (thinkingLevel as ThinkingLevel);
+        return { thinkingLevel: parsedLevel };
+      }
+      if (thinkingBudget !== undefined) {
+        return { thinkingBudget };
+      }
+    }
+
+    // 2. Explicit constructor config override
+    if (this.configThinkingLevel !== undefined) {
+      return { thinkingLevel: this.configThinkingLevel };
+    }
+    if (this.configThinkingBudget !== undefined) {
+      return { thinkingBudget: this.configThinkingBudget };
+    }
+
+    const normalized = modelName.toLowerCase().trim();
+
+    // 3. Gemini 3 family: supports thinkingLevel (LOW for document-chat)
+    if (normalized.includes('gemini-3') || normalized.startsWith('gemini-3')) {
+      const envLevel = process.env.GEMINI_THINKING_LEVEL?.toUpperCase();
+      const level =
+        (envLevel && ThinkingLevel[envLevel as keyof typeof ThinkingLevel]) || ThinkingLevel.LOW;
+      return {
+        thinkingLevel: level,
+      };
+    }
+
+    // 4. Gemini 2.5 family: supports thinkingBudget, EXCEPT flash-lite which has no thinking support
+    if (normalized.includes('gemini-2.5') && !normalized.includes('flash-lite')) {
+      const envBudget = process.env.GEMINI_THINKING_BUDGET !== undefined
+        ? parseInt(process.env.GEMINI_THINKING_BUDGET, 10)
+        : 0;
+      return {
+        thinkingBudget: isNaN(envBudget) ? 0 : envBudget,
+      };
+    }
+
+    // 5. Models that do not support thinking (e.g. gemini-1.5-flash, gemini-2.5-flash-lite, gemma, custom)
+    return undefined;
   }
 
   /**
@@ -241,6 +327,7 @@ export class GeminiGenerationProvider implements LLMProvider {
         }
 
         try {
+          const thinkingConfig = this.getThinkingConfigForModel(model, options);
           const response = (await this.client.models.generateContent({
             model,
             contents,
@@ -250,6 +337,7 @@ export class GeminiGenerationProvider implements LLMProvider {
               maxOutputTokens: options?.maxTokens ?? this.defaultMaxOutputTokens,
               stopSequences: options?.stopSequences,
               abortSignal: controller.signal,
+              ...(thinkingConfig ? { thinkingConfig } : {}),
             },
           })) as unknown as {
             text?: string;
@@ -258,6 +346,7 @@ export class GeminiGenerationProvider implements LLMProvider {
               candidatesTokenCount?: number;
             };
             candidates?: Array<{ finishReason?: string }>;
+            promptFeedback?: { blockReason?: string };
           };
 
           clearTimeout(timeoutHandle);
@@ -266,13 +355,18 @@ export class GeminiGenerationProvider implements LLMProvider {
           }
 
           const durationMs = Math.round(performance.now() - startTime);
+          const finishReason = (
+            response.candidates?.[0]?.finishReason ||
+            response.promptFeedback?.blockReason ||
+            'stop'
+          ).toLowerCase();
 
           return {
             text: response.text ?? '',
             promptTokens: response.usageMetadata?.promptTokenCount,
             outputTokens: response.usageMetadata?.candidatesTokenCount,
             durationMs,
-            finishReason: (response.candidates?.[0]?.finishReason || 'stop').toLowerCase(),
+            finishReason,
           };
         } catch (err: unknown) {
           clearTimeout(timeoutHandle);
@@ -379,6 +473,13 @@ export class GeminiGenerationProvider implements LLMProvider {
       let stream: AsyncIterable<{
         text?: string;
         candidates?: Array<{ finishReason?: string }>;
+        promptFeedback?: { blockReason?: string };
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          thoughtsTokenCount?: number;
+          totalTokenCount?: number;
+        };
       }> | null = null;
       let lastError: unknown = null;
 
@@ -394,6 +495,7 @@ export class GeminiGenerationProvider implements LLMProvider {
           }
 
           try {
+            const thinkingConfig = this.getThinkingConfigForModel(model, options);
             const responseStream = (await this.client.models.generateContentStream({
               model,
               contents,
@@ -403,10 +505,18 @@ export class GeminiGenerationProvider implements LLMProvider {
                 maxOutputTokens: options?.maxTokens ?? this.defaultMaxOutputTokens,
                 stopSequences: options?.stopSequences,
                 abortSignal: controller.signal,
+                ...(thinkingConfig ? { thinkingConfig } : {}),
               },
             })) as unknown as AsyncIterable<{
               text?: string;
               candidates?: Array<{ finishReason?: string }>;
+              promptFeedback?: { blockReason?: string };
+              usageMetadata?: {
+                promptTokenCount?: number;
+                candidatesTokenCount?: number;
+                thoughtsTokenCount?: number;
+                totalTokenCount?: number;
+              };
             }>;
 
             // Connection established: clear pre-stream connection timeout
@@ -475,6 +585,7 @@ export class GeminiGenerationProvider implements LLMProvider {
       // NOTICE: onCallerAbort remains actively attached so controller.abort() triggers
       // on the underlying SDK request if client cancels during token streaming!
       let finishReason = 'stop';
+      let lastUsageMetadata: LLMStreamChunk['usageMetadata'] | undefined;
 
       for await (const chunk of stream) {
         if (controller.signal.aborted || options?.signal?.aborted) {
@@ -483,6 +594,17 @@ export class GeminiGenerationProvider implements LLMProvider {
 
         if (chunk.candidates?.[0]?.finishReason) {
           finishReason = chunk.candidates[0].finishReason.toLowerCase();
+        } else if (chunk.promptFeedback?.blockReason) {
+          finishReason = chunk.promptFeedback.blockReason.toLowerCase();
+        }
+
+        if (chunk.usageMetadata) {
+          lastUsageMetadata = {
+            promptTokenCount: chunk.usageMetadata.promptTokenCount,
+            candidatesTokenCount: chunk.usageMetadata.candidatesTokenCount,
+            thoughtsTokenCount: chunk.usageMetadata.thoughtsTokenCount,
+            totalTokenCount: chunk.usageMetadata.totalTokenCount,
+          };
         }
 
         if (chunk.text && chunk.text.length > 0) {
@@ -506,6 +628,7 @@ export class GeminiGenerationProvider implements LLMProvider {
         text: '',
         isFinished: true,
         finishReason,
+        ...(lastUsageMetadata ? { usageMetadata: lastUsageMetadata } : {}),
       };
     } catch (err: unknown) {
       if (controller.signal.aborted || options?.signal?.aborted) {
