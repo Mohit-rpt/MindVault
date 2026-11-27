@@ -165,3 +165,31 @@ body {
   outline: 2px solid var(--accent-color);
   outline-offset: 1px;
 }
+
+/* Custom landing page utilities */
+.scroll-slim::-webkit-scrollbar {
+  width: 6px;
+}
+.scroll-slim::-webkit-scrollbar-thumb {
+  background: #e3dbc7;
+  border-radius: 999px;
+}
+.scroll-slim::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-live-demo],
+  [data-live-demo] * {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,13 +1,13 @@
-import React from 'react';
-import { LandingNavbar } from './LandingNavbar';
-import { LandingHero } from './LandingHero';
-import { ProductShowcase } from './showcase/ProductShowcase';
-import { FeatureGrid } from './FeatureGrid';
-import { HowItWorks } from './HowItWorks';
-import { LandingCTA } from './LandingCTA';
-import { LandingFooter } from './LandingFooter';
+import React from "react";
+import Navbar from "./Navbar";
+import Hero from "./Hero";
+import Features from "./Features";
+import HowItWorks from "./HowItWorks";
+import Footer from "./Footer";
+import ProductShell from "../product/ProductShell";
+import Reveal from "../Reveal";
 
-interface LandingPageProps {
+export interface LandingPageProps {
   onNavigateToLogin: () => void;
   onNavigateToRegister: () => void;
 }
@@ -16,67 +16,33 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onNavigateToLogin,
   onNavigateToRegister,
 }) => {
-  const handleExploreDemo = () => {
-    const el = document.getElementById('showcase');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-theme-bg text-theme-text selection:bg-theme-accent/25 selection:text-theme-text flex flex-col transition-colors">
-      {/* Sticky Public Navigation Bar */}
-      <LandingNavbar
+    <div className="min-h-screen bg-cream text-ink selection:bg-gold-soft selection:text-ink">
+      <Navbar
         onNavigateToLogin={onNavigateToLogin}
         onNavigateToRegister={onNavigateToRegister}
       />
+      <main>
+        <Hero onGetStarted={onNavigateToRegister} />
 
-      {/* Main Content Flow */}
-      <main className="flex-1">
-        {/* Section 1: Hero */}
-        <div id="product">
-          <LandingHero
-            onGetStarted={onNavigateToRegister}
-            onExploreDemo={handleExploreDemo}
-          />
-        </div>
-
-        {/* Section 2: Interactive Product Showcase */}
-        <section id="showcase" className="py-12 sm:py-16 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
-          <div className="text-center max-w-2xl mx-auto mb-8 space-y-2">
-            <span className="text-xs font-mono uppercase tracking-wider text-theme-accent bg-theme-accent/10 px-3 py-1 rounded-full border border-theme-accent/20">
-              Interactive Product Demo
-            </span>
-            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-theme-text font-serif">
-              Experience MindVault in Action
-            </h2>
-            <p className="text-xs sm:text-sm text-theme-text-secondary">
-              Test multi-turn reasoning, inspect verifiable chunk citations, and navigate the
-              architectural knowledge graph in real time.
-            </p>
+        <section id="product" className="relative scroll-mt-24 px-5 pb-24 pt-14 sm:px-8 sm:pt-20">
+          <div className="relative mx-auto max-w-6xl">
+            <div className="pointer-events-none absolute inset-x-0 top-24 h-72 rounded-[3rem] bg-gold-soft/40 blur-3xl" />
+            <Reveal className="relative">
+              <ProductShell mode="demo" className="h-[560px] sm:h-[620px]" />
+            </Reveal>
           </div>
-
-          <ProductShowcase />
         </section>
 
-        {/* Section 3: Feature Grid */}
-        <FeatureGrid />
-
-        {/* Section 4: How It Works */}
-        <HowItWorks />
-
-        {/* Section 5: Bottom Conversion CTA */}
-        <LandingCTA
+        <Features />
+        <HowItWorks
           onGetStarted={onNavigateToRegister}
           onSignIn={onNavigateToLogin}
         />
       </main>
-
-      {/* Restrained Public Footer */}
-      <LandingFooter
-        onNavigateToLogin={onNavigateToLogin}
-        onNavigateToRegister={onNavigateToRegister}
-      />
+      <Footer />
     </div>
   );
 };
+
+export default LandingPage;
