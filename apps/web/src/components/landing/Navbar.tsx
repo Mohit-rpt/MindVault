@@ -66,7 +66,7 @@ export default function Navbar({ onNavigateToLogin, onNavigateToRegister }: Navb
           <span className="text-[17px] font-semibold tracking-tight">MindVault</span>
         </a>
 
-        <nav className="hidden items-center gap-7 md:flex">
+        <nav className="hidden items-center gap-5 lg:gap-7 md:flex">
           {LINKS.map((l) => (
             <a
               key={l.label}

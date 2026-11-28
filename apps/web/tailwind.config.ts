@@ -62,6 +62,10 @@ export default {
         mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
         display: ['"Instrument Serif"', 'Georgia', '"Times New Roman"', 'serif'],
       },
+      spacing: {
+        31: '7.75rem',
+        39: '9.75rem',
+      },
       boxShadow: {
         subtle: '0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02)',
         composer: '0 4px 20px -2px rgba(0, 0, 0, 0.06), 0 2px 6px -1px rgba(0, 0, 0, 0.04)',

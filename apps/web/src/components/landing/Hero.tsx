@@ -8,7 +8,7 @@ export interface HeroProps {
 
 export default function Hero({ onGetStarted }: HeroProps) {
   return (
-    <section className="relative overflow-hidden bg-[#F7F5F0] pt-31 sm:pt-39">
+    <section className="relative overflow-hidden bg-[#F7F5F0] pt-32 sm:pt-36 lg:pt-40">
       <div className="pointer-events-none absolute -top-44 right-[-10%] h-[560px] w-[560px] rounded-full bg-gold-soft/40 blur-3xl" />
       <div className="pointer-events-none absolute left-[-15%] top-48 h-[420px] w-[420px] rounded-full bg-cream-deep/60 blur-3xl" />
 
