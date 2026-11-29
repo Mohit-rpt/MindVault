@@ -8,13 +8,13 @@ export interface HeroProps {
 
 export default function Hero({ onGetStarted }: HeroProps) {
   return (
-    <section className="relative overflow-hidden bg-[#F7F5F0] pt-32 sm:pt-36 lg:pt-40">
+    <section className="relative overflow-hidden bg-[#F7F5F0] pt-28 sm:pt-28 lg:pt-28 pb-6 sm:pb-8 lg:pb-10">
       <div className="pointer-events-none absolute -top-44 right-[-10%] h-[560px] w-[560px] rounded-full bg-gold-soft/40 blur-3xl" />
       <div className="pointer-events-none absolute left-[-15%] top-48 h-[420px] w-[420px] rounded-full bg-cream-deep/60 blur-3xl" />
 
       <div className="relative mx-auto max-w-7xl px-5 sm:px-8">
-        <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[0.95fr_1.05fr] lg:gap-8 xl:gap-12">
-          <div className="min-w-0 lg:pb-12">
+        <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-[0.95fr_1.05fr] lg:gap-8 xl:gap-12">
+          <div className="min-w-0">
             <Reveal>
               <span className="inline-flex items-center gap-2 rounded-full border border-line bg-parchment px-3.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-[0.18em] text-ink-soft shadow-sm">
                 <span className="h-1.5 w-1.5 rounded-full bg-gold" />
@@ -22,20 +22,20 @@ export default function Hero({ onGetStarted }: HeroProps) {
               </span>
             </Reveal>
             <Reveal delay={90}>
-              <h1 className="mt-6 font-display text-[clamp(2.35rem,10vw,4.6rem)] text-balance leading-[1.02] tracking-[-0.01em] text-ink">
+              <h1 className="mt-4 sm:mt-5 font-display text-[clamp(2.35rem,6vw,3.6rem)] xl:text-[4.6rem] text-balance leading-[1.02] tracking-[-0.01em] text-ink">
                 Everything you know.{" "}
                 <br className="max-lg:hidden" />
                 One place to <em className="italic">think deeper.</em>
               </h1>
             </Reveal>
             <Reveal delay={180}>
-              <p className="mt-6 max-w-md text-[15.5px] leading-relaxed text-ink-soft">
+              <p className="mt-4 sm:mt-5 max-w-md text-[15.5px] leading-relaxed text-ink-soft">
                 Upload your documents, ask questions, and explore verified answers with citations
                 — powered by advanced RAG.
               </p>
             </Reveal>
             <Reveal delay={260}>
-              <div className="mt-8 flex flex-wrap items-center gap-3">
+              <div className="mt-6 sm:mt-7 flex flex-wrap items-center gap-3">
                 <a
                   href="/register"
                   onClick={(e) => {
@@ -59,7 +59,7 @@ export default function Hero({ onGetStarted }: HeroProps) {
               </div>
             </Reveal>
             <Reveal delay={330}>
-              <div className="mt-9 flex items-start gap-3.5 border-t border-line/80 pt-6">
+              <div className="mt-6 sm:mt-7 flex items-start gap-3.5 border-t border-line/80 pt-4 sm:pt-5">
                 <span className="mt-1 h-9 w-px shrink-0 bg-gold/70" aria-hidden="true" />
                 <p className="max-w-sm font-display text-[16.5px] italic leading-snug text-ink-soft">
                   Information does not remain isolated. It becomes{" "}
