@@ -18,6 +18,8 @@ import { workspaceQueueService } from '../apps/api/src/modules/workspace/workspa
 import { AppError } from '../apps/api/src/middleware/errorHandler.js';
 
 const LOCAL_REDIS_URL = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+const producerConn = parseRedisUrl(LOCAL_REDIS_URL, 'producer');
+const consumerConn = parseRedisUrl(LOCAL_REDIS_URL, 'consumer');
 
 describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', () => {
   let redisClient: Redis;
@@ -60,7 +62,7 @@ describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', (
       expect(safeDocLocal.includes(':')).toBe(false);
 
       // Verify constructing BullMQ Queue with safe name succeeds without error
-      const q = new Queue(safeDocLocal, { connection: { host: '127.0.0.1', port: 6379 } });
+      const q = new Queue(safeDocLocal, { connection: producerConn });
       expect(q.name).toBe(safeDocLocal);
       void q.close();
     });
@@ -69,14 +71,13 @@ describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', (
   // =========================================================================
   // 2. Real Producer-to-Worker Processing via Local Redis
   // =========================================================================
-  describe('2. Real Producer-to-Worker Processing via Local Redis (127.0.0.1:6379)', () => {
+  describe('2. Real Producer-to-Worker Processing via Local Redis', () => {
     it('enqueues a document to local capability queue and worker processes it', async () => {
       const queueName = getDocumentQueueName(wsAlpha, 'local');
       const safeQueueName = toBullQueueName(queueName);
-      const conn = { host: '127.0.0.1', port: 6379 };
 
       const producerQueue = new Queue<ProcessDocumentJobPayload>(safeQueueName, {
-        connection: conn,
+        connection: producerConn,
       });
       const documentId = `doc_real_${Date.now()}`;
 
@@ -92,7 +93,7 @@ describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', (
           processedJobData = job.data;
           return { status: 'SUCCESS' };
         },
-        { connection: conn },
+        { connection: consumerConn },
       );
 
       worker.on('completed', () => {
@@ -139,7 +140,7 @@ describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', (
 
       const localQueueName = toBullQueueName(getDocumentQueueName(wsAlpha, 'local'));
       const localTargetQueue = new Queue(localQueueName, {
-        connection: { host: '127.0.0.1', port: 6379 },
+        connection: producerConn,
       });
 
       try {
@@ -185,7 +186,7 @@ describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', (
 
       const localGraphQueueName = toBullQueueName(getGraphQueueName(wsAlpha, 'local'));
       const localGraphQueue = new Queue(localGraphQueueName, {
-        connection: { host: '127.0.0.1', port: 6379 },
+        connection: producerConn,
       });
 
       try {
@@ -305,12 +306,11 @@ describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', (
       const wsSurvivor = `ws_survivor_${Date.now()}`;
 
       // 1. Create a queue and enqueue a job for both workspaces
-      const conn = { host: '127.0.0.1', port: 6379 };
       const qEphemeral = new Queue(toBullQueueName(getDocumentQueueName(wsEphemeral, 'local')), {
-        connection: conn,
+        connection: producerConn,
       });
       const qSurvivor = new Queue(toBullQueueName(getDocumentQueueName(wsSurvivor, 'local')), {
-        connection: conn,
+        connection: producerConn,
       });
 
       await qEphemeral.add('proc', { documentId: 'doc-eph' });

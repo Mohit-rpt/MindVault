@@ -89,6 +89,9 @@ jobs:
       - name: Deploy Prisma migrations to CI database
         run: pnpm db:migrate
 
+      - name: Build shared workspace packages
+        run: pnpm --filter @mindvault/shared build
+
       - name: Lint validation
         run: pnpm lint
 
@@ -114,3 +117,4 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 14
+          if-no-files-found: ignore
