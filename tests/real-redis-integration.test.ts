@@ -17,7 +17,7 @@ import { RedisRateLimitStore } from '../apps/api/src/modules/companion/companion
 import { workspaceQueueService } from '../apps/api/src/modules/workspace/workspace-queue.service.js';
 import { AppError } from '../apps/api/src/middleware/errorHandler.js';
 
-const LOCAL_REDIS_URL = 'redis://127.0.0.1:6379';
+const LOCAL_REDIS_URL = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
 
 describe('MindVault — Phase 7.2: Real Redis Integration Suite (Zero Mocks)', () => {
   let redisClient: Redis;

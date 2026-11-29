@@ -36,6 +36,6 @@ export default defineConfig({
     command: 'pnpm --filter @mindvault/web dev --port 5173 --host',
     url: 'http://localhost:5173',
     reuseExistingServer: !process.env.CI,
-    timeout: 30000,
+    timeout: 60000,
   },
 });

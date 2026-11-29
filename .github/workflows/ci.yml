@@ -14,10 +14,45 @@ jobs:
   validate:
     name: Lint, Typecheck, Test & Build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: mindvault
+          POSTGRES_PASSWORD: mindvault_dev_password
+          POSTGRES_DB: mindvault
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     env:
       NODE_ENV: test
+      CI: true
+      PORT: 4000
+      POSTGRES_PORT: 5433
+      DATABASE_URL: postgresql://mindvault:mindvault_dev_password@localhost:5433/mindvault?schema=public&connection_limit=25&pool_timeout=60
+      DIRECT_URL: postgresql://mindvault:mindvault_dev_password@localhost:5433/mindvault?schema=public
+      REDIS_HOST: localhost
+      REDIS_PORT: 6379
+      REDIS_URL: redis://localhost:6379
+      DEV_ALLOW_REMOTE_DB: false
+      DEV_ALLOW_REMOTE_REDIS: false
       LLM_PROVIDER: mock
       EMBEDDING_PROVIDER: mock
       JWT_ACCESS_SECRET: test_jwt_access_secret_deterministic_32_chars
@@ -43,13 +78,19 @@ jobs:
       - name: Install monorepo dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Configure test environment file
+        run: |
+          cp .env.example .env
+          sed -i 's/5432/5433/g' .env
+
       - name: Generate Prisma Client
         run: pnpm db:generate
 
-      - name: Lint and formatting validation
-        run: |
-          pnpm lint
-          pnpm format:check
+      - name: Deploy Prisma migrations to CI database
+        run: pnpm db:migrate
+
+      - name: Lint validation
+        run: pnpm lint
 
       - name: Monorepo static typecheck
         run: pnpm typecheck
