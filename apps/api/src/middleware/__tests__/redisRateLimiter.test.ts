@@ -3,6 +3,8 @@ import {
   RedisRateLimitStore,
   createRedisRateLimiter,
   sendRateLimitExceededResponse,
+  getClientIp,
+  resetRateLimitKey,
 } from '../redisRateLimiter.js';
 import { setApiRedisClient } from '../../lib/redis.js';
 import { AppError } from '../errorHandler.js';
@@ -127,6 +129,200 @@ describe('Sprint 4: Distributed Redis Rate Limiter Suite', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('getClientIp Canonical Client IP Extraction & Proxy Header Prioritization', () => {
+    const PROXY_SECRET = 'test_pages_proxy_secret_key_123456';
+
+    it('direct Render request: strictly uses cf-connecting-ip and rejects spoofed x-real-ip', () => {
+      const req = {
+        headers: {
+          'cf-connecting-ip': '198.51.100.10',
+          'x-real-ip': '1.1.1.1', // Attacker attempted spoof
+          'x-forwarded-for': '1.1.1.1, 198.51.100.10',
+        },
+        ip: '10.0.0.1',
+      } as any;
+      expect(getClientIp(req)).toBe('198.51.100.10');
+    });
+
+    it('pages-proxied request with secret: correctly recovers original client IP from x-real-ip', () => {
+      process.env.PAGES_PROXY_SECRET = PROXY_SECRET;
+      const req = {
+        headers: {
+          'cf-connecting-ip': '172.70.130.4', // Cloudflare Pages edge node
+          'x-real-ip': '203.0.113.88', // Original user IP
+          'x-mindvault-proxy-secret': PROXY_SECRET,
+        },
+        ip: '10.24.0.1',
+      } as any;
+      expect(getClientIp(req)).toBe('203.0.113.88');
+      delete process.env.PAGES_PROXY_SECRET;
+    });
+
+    it('pages-proxied request with CIDR detection: recovers client IP when cf-connecting-ip is a Cloudflare IP', () => {
+      delete process.env.PAGES_PROXY_SECRET;
+      const req = {
+        headers: {
+          'cf-connecting-ip': '172.70.130.4', // Inside Cloudflare CIDR 172.64.0.0/13
+          'x-real-ip': '203.0.113.88',
+        },
+        ip: '10.24.0.1',
+      } as any;
+      expect(getClientIp(req)).toBe('203.0.113.88');
+    });
+
+    it('direct request with spoofed proxy secret: rejects spoofed secret and enforces direct cf-connecting-ip', () => {
+      process.env.PAGES_PROXY_SECRET = PROXY_SECRET;
+      const req = {
+        headers: {
+          'cf-connecting-ip': '198.51.100.10', // Attacker's real IP
+          'x-mindvault-proxy-secret': 'invalid_forged_secret',
+          'x-real-ip': '1.1.1.1', // Attacker attempted spoof
+        },
+        ip: '10.0.0.1',
+      } as any;
+      expect(getClientIp(req)).toBe('198.51.100.10');
+      delete process.env.PAGES_PROXY_SECRET;
+    });
+
+    it('direct IPv6 request: extracts verified IPv6 address and rejects spoofed headers', () => {
+      const req = {
+        headers: {
+          'cf-connecting-ip': '2607:f8b0:4005:805::200e',
+          'x-real-ip': '1.1.1.1',
+        },
+        ip: '10.0.0.1',
+      } as any;
+      expect(getClientIp(req)).toBe('2607:f8b0:4005:805::200e');
+    });
+
+    it('pages-proxied IPv6 client: recovers original client IPv6 address', () => {
+      process.env.PAGES_PROXY_SECRET = PROXY_SECRET;
+      const req = {
+        headers: {
+          'cf-connecting-ip': '172.70.130.4',
+          'x-real-ip': '2001:db8::abcd:1234',
+          'x-mindvault-proxy-secret': PROXY_SECRET,
+        },
+      } as any;
+      expect(getClientIp(req)).toBe('2001:db8::abcd:1234');
+      delete process.env.PAGES_PROXY_SECRET;
+    });
+
+    it('falls back to x-real-ip in local dev or test when cf-connecting-ip is absent', () => {
+      const req = {
+        headers: {
+          'x-real-ip': '198.51.100.20',
+          'x-forwarded-for': '198.51.100.30, 10.0.0.1',
+        },
+        ip: '10.0.0.1',
+      } as any;
+      expect(getClientIp(req)).toBe('198.51.100.20');
+    });
+
+    it('extracts left-most public client address from x-forwarded-for when direct headers absent', () => {
+      const req = {
+        headers: {
+          'x-forwarded-for': '203.0.113.50, 172.70.1.1, 10.24.0.1',
+        },
+        ip: '10.24.0.1',
+      } as any;
+      expect(getClientIp(req)).toBe('203.0.113.50');
+    });
+
+    it('falls back to req.ip when proxy headers are absent', () => {
+      const req = {
+        headers: {},
+        ip: '192.168.1.100',
+      } as any;
+      expect(getClientIp(req)).toBe('192.168.1.100');
+    });
+
+    it('falls back to "anon" when neither headers nor req.ip are available', () => {
+      const req = {
+        headers: {},
+      } as any;
+      expect(getClientIp(req)).toBe('anon');
+    });
+  });
+
+  describe('skipSuccessfulRequests & Rate Limit Reset Lifecycle', () => {
+    it('does not increment strike counter when skipSuccessfulRequests is true and request succeeds', async () => {
+      let memoryHits = 0;
+      mockRedis.eval.mockImplementation(async () => {
+        memoryHits += 1;
+        return [memoryHits, 60000];
+      });
+      mockRedis.decr.mockImplementation(async () => {
+        if (memoryHits > 0) memoryHits -= 1;
+        return memoryHits;
+      });
+
+      const store = new RedisRateLimitStore('success_test', mockRedis, false);
+      store.init({ windowMs: 60000 } as any);
+
+      // First attempt increments
+      const hit1 = await store.increment('user-success-key');
+      expect(hit1.totalHits).toBe(1);
+
+      // Successful request triggers decrement (simulating express-rate-limit skipSuccessfulRequests)
+      await store.decrement('user-success-key');
+      expect(mockRedis.decr).toHaveBeenCalledWith('mindvault:rl:success_test:user-success-key');
+    });
+
+    it('resets accumulated strikes completely when resetRateLimitKey is called', async () => {
+      mockRedis.del.mockResolvedValueOnce(1);
+      const store = new RedisRateLimitStore('reset_test', mockRedis, false);
+
+      await store.resetKey('client-key-to-reset');
+      expect(mockRedis.del).toHaveBeenCalledWith('mindvault:rl:reset_test:client-key-to-reset');
+    });
+
+    it('resets in-memory fallback entry when resetKey is called without Redis', async () => {
+      const store = new RedisRateLimitStore('mem_reset_test', undefined, false);
+      store.init({ windowMs: 60000 } as any);
+
+      await store.increment('mem-key-1');
+      await store.increment('mem-key-1');
+
+      // Reset
+      await store.resetKey('mem-key-1');
+
+      // Next increment starts fresh at 1
+      const res = await store.increment('mem-key-1');
+      expect(res.totalHits).toBe(1);
+    });
+  });
+
+  describe('IP and Email Isolation in Multi-Tenant Environments', () => {
+    it('isolates different client IPs using the same email address', async () => {
+      const store = new RedisRateLimitStore('isolation_test', undefined, false);
+      store.init({ windowMs: 60000 } as any);
+
+      // Client A attempts 5 times
+      for (let i = 0; i < 5; i++) {
+        await store.increment('203.0.113.10:victim@example.com');
+      }
+
+      // Client B (legitimate user from different IP) attempts
+      const clientBRes = await store.increment('198.51.100.25:victim@example.com');
+      expect(clientBRes.totalHits).toBe(1); // Client B is NOT blocked by Client A's strikes
+    });
+
+    it('isolates different email addresses on the same client IP', async () => {
+      const store = new RedisRateLimitStore('email_iso_test', undefined, false);
+      store.init({ windowMs: 60000 } as any);
+
+      // 5 failed attempts for email1
+      for (let i = 0; i < 5; i++) {
+        await store.increment('203.0.113.10:user1@example.com');
+      }
+
+      // First attempt for email2 on same IP
+      const email2Res = await store.increment('203.0.113.10:user2@example.com');
+      expect(email2Res.totalHits).toBe(1); // User 2 is NOT blocked by User 1's strikes
     });
   });
 });

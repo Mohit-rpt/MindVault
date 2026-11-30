@@ -92,7 +92,7 @@ export const envSchema = z
     CORS_ORIGIN: z.string().default('http://localhost:5173'),
 
     // Network & Perimeter Hardening (S3.7.3 / FIND-S37-06)
-    TRUST_PROXY: z.string().default('1'),
+    TRUST_PROXY: z.string().default('true'),
     COOKIE_DOMAIN: z
       .string()
       .optional()
@@ -162,6 +162,9 @@ export const envSchema = z
 
     // Optional internal diagnostics token for accessing unsanitized worker telemetry
     INTERNAL_DIAGNOSTICS_TOKEN: z.string().optional(),
+
+    // Authenticated Cloudflare Pages proxy secret for end-to-end client IP propagation
+    PAGES_PROXY_SECRET: z.string().optional(),
 
     // Phase 4: Generative RAG & LLM Provider Configuration (Gemini Native)
     LLM_PROVIDER: z.enum(['gemini', 'mock']).default('gemini'),

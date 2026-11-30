@@ -25,6 +25,7 @@
 
 interface Env {
   BACKEND_API_URL?: string;
+  PAGES_PROXY_SECRET?: string;
 }
 
 interface EventContext<Env, P extends string, Data> {
@@ -87,6 +88,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const clientIp = request.headers.get('cf-connecting-ip');
   if (clientIp) {
     reqHeaders.set('x-forwarded-for', clientIp);
+    reqHeaders.set('x-real-ip', clientIp);
+    reqHeaders.set('cf-connecting-ip', clientIp);
+  }
+
+  // Forward authenticated proxy secret to backend if configured in Pages environment
+  if (env.PAGES_PROXY_SECRET) {
+    reqHeaders.set('x-mindvault-proxy-secret', env.PAGES_PROXY_SECRET.trim());
   }
 
   // 4. Determine body handling based on HTTP method

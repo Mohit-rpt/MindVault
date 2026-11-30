@@ -22,6 +22,7 @@ import {
   ResendVerificationRequestSchema,
   DeleteAccountRequestSchema,
 } from './auth.schemas.js';
+import { getClientIp, resetRateLimitKey } from '../../middleware/redisRateLimiter.js';
 
 export class AuthController {
   async register(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -53,6 +54,15 @@ export class AuthController {
       const result = await authService.login(data);
 
       setRefreshTokenCookie(res, result.refreshToken);
+
+      // On successful authentication, reset accumulated failed attempt counter for client IP + email
+      try {
+        const clientIp = getClientIp(req);
+        const email = data.email.toLowerCase().trim();
+        await resetRateLimitKey('auth_login', `${clientIp}:${email}`);
+      } catch {
+        // Non-blocking fail-open
+      }
 
       const response: ApiResponse<AuthResponseData> = {
         success: true,

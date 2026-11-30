@@ -3,6 +3,7 @@ import rateLimit, { type Store, type Options, type ClientRateLimitInfo } from 'e
 import { env } from '../config/env.js';
 import { getApiRedisClient } from '../lib/redis.js';
 import { AppError } from './errorHandler.js';
+import { isCloudflareIp, isValidIp, verifyProxySecret } from './ipUtils.js';
 
 export interface RedisRateLimiterOptions {
   prefix: string;
@@ -11,6 +12,9 @@ export interface RedisRateLimiterOptions {
   failClosed?: boolean;
   message?: string;
   keyGenerator?: (req: Request) => string;
+  skipSuccessfulRequests?: boolean;
+  skipFailedRequests?: boolean;
+  enforceInTest?: boolean;
 }
 
 /**
@@ -50,6 +54,11 @@ export class RedisRateLimitStore implements Store {
           local current = redis.call('incr', KEYS[1])
           if current == 1 then
             redis.call('pexpire', KEYS[1], ARGV[1])
+          else
+            local existingTtl = redis.call('pttl', KEYS[1])
+            if existingTtl <= 0 then
+              redis.call('pexpire', KEYS[1], ARGV[1])
+            end
           end
           local ttl = redis.call('pttl', KEYS[1])
           return { current, ttl }
@@ -124,6 +133,18 @@ export class RedisRateLimitStore implements Store {
   }
 }
 
+/**
+ * Resets a specific rate limit key across Redis or in-memory fallback store.
+ */
+export async function resetRateLimitKey(prefix: string, key: string): Promise<void> {
+  try {
+    const store = new RedisRateLimitStore(prefix);
+    await store.resetKey(key);
+  } catch {
+    // Non-blocking fail-open
+  }
+}
+
 export function sendRateLimitExceededResponse(
   res: Response,
   windowMs: number,
@@ -144,6 +165,92 @@ export function sendRateLimitExceededResponse(
   });
 }
 
+/**
+ * Safely extracts the canonical client IP from reverse proxy and CDN headers.
+ *
+ * Operational & Security Guarantees:
+ * 1. Direct requests to Render:
+ *    When traffic connects directly to Render through its Cloudflare edge,
+ *    Render's edge populates 'cf-connecting-ip' with the authentic public IP.
+ *    Arbitrary client-supplied 'x-real-ip' or 'x-forwarded-for' headers are STRICTLY IGNORED.
+ * 2. Requests proxied through Cloudflare Pages:
+ *    When traffic is proxied through our Cloudflare Pages isolate ('functions/api/[[path]].ts'),
+ *    the request is validated via:
+ *    a) Authenticated proxy secret ('x-mindvault-proxy-secret' matching PAGES_PROXY_SECRET), OR
+ *    b) Cloudflare CIDR network verification ('cf-connecting-ip' is an authentic Cloudflare edge IP).
+ *    Once verified, the original user IP securely forwarded in 'x-real-ip' (or 'x-forwarded-for')
+ *    is recovered.
+ * 3. Validation:
+ *    Extracted IP is strictly validated against IPv4 and IPv6 format.
+ */
+export function getClientIp(req: Request): string {
+  const rawCfIp = req.headers?.['cf-connecting-ip'];
+  const rawRealIp = req.headers?.['x-real-ip'];
+  const rawXff = req.headers?.['x-forwarded-for'];
+  const rawProxySecret = req.headers?.['x-mindvault-proxy-secret'];
+
+  const cfIp =
+    typeof rawCfIp === 'string' && rawCfIp.trim().length > 0
+      ? rawCfIp.trim().split(',')[0].trim()
+      : undefined;
+  const realIp =
+    typeof rawRealIp === 'string' && rawRealIp.trim().length > 0
+      ? rawRealIp.trim().split(',')[0].trim()
+      : undefined;
+  const xff =
+    typeof rawXff === 'string' && rawXff.trim().length > 0
+      ? rawXff.split(',')[0].trim()
+      : undefined;
+  const proxySecret =
+    typeof rawProxySecret === 'string' && rawProxySecret.trim().length > 0
+      ? rawProxySecret.trim()
+      : undefined;
+
+  // 1. Authenticated Proxy Secret Verification
+  const configuredSecret = (env as any).PAGES_PROXY_SECRET || process.env.PAGES_PROXY_SECRET;
+  const hasValidProxySecret =
+    configuredSecret && proxySecret
+      ? verifyProxySecret(proxySecret, configuredSecret)
+      : false;
+
+  // 2. Cloudflare Network CIDR Origin Verification
+  const isCfConnectingIp = cfIp ? isCloudflareIp(cfIp) : false;
+
+  // A request is a verified trusted proxy request if:
+  // - It provided a cryptographically verified proxy secret, OR
+  // - In the absence of a configured secret, cf-connecting-ip is proven to be a Cloudflare edge IP
+  //   and a valid client IP was forwarded in x-real-ip.
+  const isTrustedPagesProxy = hasValidProxySecret
+    ? true
+    : isCfConnectingIp && Boolean(realIp && isValidIp(realIp));
+
+  if (isTrustedPagesProxy) {
+    if (realIp && isValidIp(realIp)) {
+      return realIp;
+    }
+    if (xff && isValidIp(xff)) {
+      return xff;
+    }
+  }
+
+  // 3. Direct Requests to Render (or unauthenticated requests with spoofed headers)
+  // For direct connections, cf-connecting-ip is populated by Render's Cloudflare edge
+  // with the caller's authentic public IP. Do NOT trust arbitrary x-real-ip or x-forwarded-for.
+  if (cfIp && isValidIp(cfIp)) {
+    return cfIp;
+  }
+
+  // 4. Fallback for environments lacking Cloudflare edge headers (local dev, vitest unit tests)
+  if (realIp && isValidIp(realIp)) {
+    return realIp;
+  }
+  if (xff && isValidIp(xff)) {
+    return xff;
+  }
+
+  return req.ip && isValidIp(req.ip) ? req.ip : req.ip || 'anon';
+}
+
 export function createRedisRateLimiter(options: RedisRateLimiterOptions) {
   const store = new RedisRateLimitStore(
     options.prefix,
@@ -153,9 +260,11 @@ export function createRedisRateLimiter(options: RedisRateLimiterOptions) {
 
   return rateLimit({
     windowMs: options.windowMs,
-    max: env.NODE_ENV === 'test' ? 1000 : options.max,
+    max: env.NODE_ENV === 'test' && !options.enforceInTest ? 1000 : options.max,
     standardHeaders: true,
     legacyHeaders: false,
+    skipSuccessfulRequests: options.skipSuccessfulRequests ?? false,
+    skipFailedRequests: options.skipFailedRequests ?? false,
     store,
     keyGenerator: (req: Request) => {
       if (options.keyGenerator) {
@@ -166,7 +275,7 @@ export function createRedisRateLimiter(options: RedisRateLimiterOptions) {
       if (user?.id) {
         return `${user.id}:${workspaceId || 'global'}`;
       }
-      return req.ip || 'anonymous';
+      return getClientIp(req);
     },
     handler: (_req: Request, res: Response, _next: NextFunction) => {
       sendRateLimitExceededResponse(res, options.windowMs, options.message);

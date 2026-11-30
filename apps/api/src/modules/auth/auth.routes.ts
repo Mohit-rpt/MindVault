@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { authController } from './auth.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
-import { createRedisRateLimiter } from '../../middleware/redisRateLimiter.js';
+import { createRedisRateLimiter, getClientIp } from '../../middleware/redisRateLimiter.js';
 import { csrfProtection } from '../../middleware/csrfProtection.js';
 
 export const authRouter: Router = Router();
@@ -10,12 +10,14 @@ export const authRouter: Router = Router();
 export const loginRateLimiter = createRedisRateLimiter({
   prefix: 'auth_login',
   windowMs: 60 * 1000, // 1 minute
-  max: 5, // 5 attempts per 1 min
+  max: 5, // 5 failed attempts per 1 min
+  skipSuccessfulRequests: true, // Only count failed attempts towards brute-force limits
   failClosed: true,
   message: 'Too many login attempts. Please wait 1 minute before trying again.',
   keyGenerator: (req) => {
     const email = req.body?.email ? String(req.body.email).toLowerCase().trim() : '';
-    return `${req.ip || 'anon'}:${email}`;
+    const ip = getClientIp(req);
+    return `${ip}:${email}`;
   },
 });
 
@@ -25,7 +27,7 @@ export const registerRateLimiter = createRedisRateLimiter({
   max: 5, // 5 requests per 15 mins
   failClosed: true,
   message: 'Too many registration attempts. Please try again later.',
-  keyGenerator: (req) => req.ip || 'anon',
+  keyGenerator: (req) => getClientIp(req),
 });
 
 export const forgotPasswordRateLimiter = createRedisRateLimiter({
@@ -36,7 +38,8 @@ export const forgotPasswordRateLimiter = createRedisRateLimiter({
   message: 'Too many password reset requests. Please wait a few minutes before trying again.',
   keyGenerator: (req) => {
     const email = req.body?.email ? String(req.body.email).toLowerCase().trim() : '';
-    return `${req.ip || 'anon'}:${email}`;
+    const ip = getClientIp(req);
+    return `${ip}:${email}`;
   },
 });
 
@@ -46,7 +49,7 @@ export const resetPasswordRateLimiter = createRedisRateLimiter({
   max: 5, // 5 requests per 15 mins
   failClosed: true,
   message: 'Too many password reset submissions. Please try again later.',
-  keyGenerator: (req) => req.ip || 'anon',
+  keyGenerator: (req) => getClientIp(req),
 });
 
 export const resendVerificationRateLimiter = createRedisRateLimiter({
@@ -58,7 +61,8 @@ export const resendVerificationRateLimiter = createRedisRateLimiter({
   keyGenerator: (req) => {
     const email = req.body?.email ? String(req.body.email).toLowerCase().trim() : '';
     const userId = (req as any).user?.id || '';
-    return `${req.ip || 'anon'}:${userId || email}`;
+    const ip = getClientIp(req);
+    return `${ip}:${userId || email}`;
   },
 });
 
@@ -68,7 +72,7 @@ export const verifyEmailRateLimiter = createRedisRateLimiter({
   max: 10, // 10 requests per 15 mins
   failClosed: true,
   message: 'Too many email verification attempts. Please try again later.',
-  keyGenerator: (req) => req.ip || 'anon',
+  keyGenerator: (req) => getClientIp(req),
 });
 
 const optionalAuthenticate = (req: any, res: any, next: any) => {
