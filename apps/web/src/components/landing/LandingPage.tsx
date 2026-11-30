@@ -26,7 +26,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <Hero onGetStarted={onNavigateToRegister} />
 
         <section id="product" className="relative scroll-mt-24 px-5 pb-24 pt-14 sm:px-8 sm:pt-20">
-          <div className="relative mx-auto max-w-6xl">
+          <div id="showcase" className="relative mx-auto max-w-6xl">
             <div className="pointer-events-none absolute inset-x-0 top-24 h-72 rounded-[3rem] bg-gold-soft/40 blur-3xl" />
             <Reveal className="relative">
               <ProductShell mode="demo" className="h-[560px] sm:h-[620px]" />

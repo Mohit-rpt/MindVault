@@ -38,8 +38,8 @@ test.describe('Milestone S3.3: Portfolio Screenshot Capture Suite', () => {
     await page.waitForTimeout(500);
 
     // Verify showcase header and chat tab are visible
-    await expect(page.locator('text=showcase-workspace')).toBeVisible();
-    await expect(page.locator('text=Interactive Preview • 0 API Calls')).toBeVisible();
+    await expect(page.locator('text=mindvault-workspace')).toBeVisible();
+    await expect(page.getByText(/Interactive Preview/i).first()).toBeVisible();
 
     const targetPath = path.join(ASSETS_DIR, '02-mindvault-product-showcase.png');
     await showcase.screenshot({ path: targetPath });
@@ -55,11 +55,11 @@ test.describe('Milestone S3.3: Portfolio Screenshot Capture Suite', () => {
     await showcase.scrollIntoViewIfNeeded();
 
     // Click "Source Documents" tab
-    await page.getByRole('button', { name: 'Source Documents' }).click();
+    await page.getByRole('tab', { name: 'Source Documents' }).click();
     await page.waitForTimeout(400);
 
     // Verify document details are displayed
-    await expect(page.locator('text=architecture-specification.md').first()).toBeVisible();
+    await expect(showcase.locator('p', { hasText: /^Research Paper\.pdf$/ })).toBeVisible();
 
     const targetPath = path.join(ASSETS_DIR, '03-mindvault-showcase-sources.png');
     await showcase.screenshot({ path: targetPath });
@@ -75,7 +75,7 @@ test.describe('Milestone S3.3: Portfolio Screenshot Capture Suite', () => {
     await showcase.scrollIntoViewIfNeeded();
 
     // Click "Knowledge Graph" tab with exact match
-    await page.getByRole('button', { name: 'Knowledge Graph', exact: true }).click();
+    await page.getByRole('tab', { name: 'Knowledge Graph' }).click();
     // Allow canvas physics simulation to stabilize
     await page.waitForTimeout(1000);
 
