@@ -11,7 +11,10 @@ export type GeminiProviderOptions = GeminiGenerationConfig;
 
 export class GeminiProvider extends GeminiGenerationProvider {
   constructor(options?: GeminiProviderOptions) {
-    super(options);
+    super({
+      modelName: options?.modelName || process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+      ...options,
+    });
   }
 }
 

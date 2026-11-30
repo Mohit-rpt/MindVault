@@ -764,7 +764,7 @@ export async function runWorkerPreflight(options?: {
   // -------------------------------------------------------------------------
   console.log(`\n${colors.bold}[5/6] Checking AI Provider Readiness...${colors.reset}`);
   const geminiApiKey = process.env.GEMINI_API_KEY;
-  const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+  const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
   const embedModel =
     process.env.GEMINI_EMBEDDING_MODEL || process.env.EMBEDDING_MODEL || 'gemini-embedding-2';
 

@@ -77,7 +77,7 @@ async function main() {
 
   const storageDir = path.resolve(rootDir, process.env.STORAGE_DIR || 'infrastructure/storage/documents');
   const embeddingModel = process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-2';
-  const extractionModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+  const extractionModel = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (!apiKey) {

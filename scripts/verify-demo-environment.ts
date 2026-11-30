@@ -338,7 +338,7 @@ export async function checkGemini(options?: {
   activeProvider?: string;
 }): Promise<PreflightCheckResult> {
   const apiKey = options?.apiKey ?? process.env.GEMINI_API_KEY;
-  const model = options?.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+  const model = options?.model || process.env.GEMINI_MODEL || 'gemini-3.8-flash';
   const activeProvider = options?.activeProvider || process.env.LLM_PROVIDER || 'gemini';
 
   const isGeminiActive = activeProvider === 'gemini';

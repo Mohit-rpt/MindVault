@@ -29,7 +29,7 @@ export const EVAL_CONFIG = {
 
   // Generation Provider ('gemini')
   generationProvider: (process.env.EVAL_GENERATION_PROVIDER || 'gemini') as 'gemini',
-  generationModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash',
+  generationModel: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
   generationTemperature: 0.1,
   generationMaxTokens: 1024,
   generationTimeoutMs: 30000,

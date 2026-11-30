@@ -52,7 +52,7 @@ export const envSchema = z
     EMBEDDING_PROVIDER: z.enum(['gemini', 'mock']).default('gemini'),
     LLM_PROVIDER: z.enum(['gemini', 'mock']).default('gemini'),
     GEMINI_API_KEY: z.string().optional(),
-    GEMINI_MODEL: z.string().default('gemini-3.5-flash'),
+    GEMINI_MODEL: z.string().default('gemini-3.8-flash'),
     GEMINI_EMBEDDING_MODEL: z.string().default('gemini-embedding-2'),
     GEMINI_EMBEDDING_RPM_LIMIT: z
       .string()

@@ -419,7 +419,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                       <div className="flex items-center gap-2 font-medium text-theme-text">
                         <span className="text-amber-600 dark:text-amber-400 font-semibold">⚡ Generation & Reasoning</span>
                         <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400 font-mono font-medium border border-amber-500/20">
-                          gemini-3.5-flash-lite
+                          gemini-3.8-flash
                         </span>
                       </div>
                       <p className="text-[11px] text-theme-text-secondary">
