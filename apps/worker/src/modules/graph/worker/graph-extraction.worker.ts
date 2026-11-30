@@ -204,7 +204,8 @@ export class GraphExtractionWorker {
       return configuredTargetIds;
     }
 
-    if (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') {
+    const effectiveWorkerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
+    if (effectiveWorkerType === 'cloud' || effectiveWorkerType === 'all') {
       try {
         const { prisma } = await import('../../../lib/prisma.js');
         if (prisma.workspace?.findMany) {
@@ -371,7 +372,7 @@ export class GraphExtractionWorker {
     const trimmed = workspaceId.trim();
     if (!this.registeredWorkspaces.has(trimmed)) return;
 
-    const workerType = env.WORKER_TYPE;
+    const workerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
     const queueNames = [
       getGraphQueueName(trimmed, 'local'),
       getGraphQueueName(trimmed, 'cloud'),
@@ -477,8 +478,9 @@ export class GraphExtractionWorker {
           }
         }
 
+        const effectiveWorkerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
         if (
-          (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') &&
+          (effectiveWorkerType === 'cloud' || effectiveWorkerType === 'all') &&
           !isRestricted &&
           (env.NODE_ENV !== 'test' || options?.enableDiscoveryTimer)
         ) {

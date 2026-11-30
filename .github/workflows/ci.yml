@@ -53,6 +53,7 @@ jobs:
       REDIS_URL: redis://localhost:6379
       DEV_ALLOW_REMOTE_DB: false
       DEV_ALLOW_REMOTE_REDIS: false
+      WORKER_TYPE: all
       LLM_PROVIDER: mock
       EMBEDDING_PROVIDER: mock
       JWT_ACCESS_SECRET: test_jwt_access_secret_deterministic_32_chars

@@ -320,7 +320,8 @@ export class WorkerService {
       return configuredTargetIds;
     }
 
-    if (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') {
+    const effectiveWorkerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
+    if (effectiveWorkerType === 'cloud' || effectiveWorkerType === 'all') {
       try {
         const { prisma } = await import('./lib/prisma.js');
         if (prisma.workspace?.findMany) {
@@ -509,7 +510,7 @@ export class WorkerService {
       }
     }
 
-    const workerType = env.WORKER_TYPE;
+    const workerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
     const queueNames = [
       getDocumentQueueName(trimmed, 'local'),
       getDocumentQueueName(trimmed, 'cloud'),
@@ -892,8 +893,9 @@ export class WorkerService {
         }
 
         // In cloud mode, periodically discover newly added workspaces at runtime (unrestricted mode only)
+        const effectiveWorkerType = (process.env.WORKER_TYPE as any) || env.WORKER_TYPE;
         if (
-          (env.WORKER_TYPE === 'cloud' || env.WORKER_TYPE === 'all') &&
+          (effectiveWorkerType === 'cloud' || effectiveWorkerType === 'all') &&
           !isRestricted &&
           (env.NODE_ENV !== 'test' || options?.enableDiscoveryTimer)
         ) {

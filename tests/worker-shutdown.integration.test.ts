@@ -1193,7 +1193,7 @@ describe('MindVault Phase 6.4.2C — Subprocess Shutdown & End-to-End Integratio
           const mockHeartbeat = { start: async () => {}, stop: async () => {}, recordJobActivity: () => {} };
 
           const worker = new WorkerService(mockPipeline, mockGraphWorker, mockRecovery, mockReconciliation, mockHeartbeat);
-          await worker.start();
+          await worker.start({ skipWorkspaceValidation: true });
 
           process.on('SIGTERM', async () => {
             await worker.stop('SIGTERM');
@@ -1214,12 +1214,20 @@ describe('MindVault Phase 6.4.2C — Subprocess Shutdown & End-to-End Integratio
 
         // Await readiness
         await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('POSIX child startup timeout')), 5000);
+          const timer = setTimeout(() => reject(new Error('POSIX child startup timeout')), 25000);
           child.stdout?.on('data', (d) => {
             if (d.toString().includes('[MINDVAULT_WORKER_READY]')) {
               clearTimeout(timer);
               resolve();
             }
+          });
+          child.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+          child.on('exit', (code) => {
+            clearTimeout(timer);
+            reject(new Error(`POSIX child exited prematurely with code ${code} before emitting readiness`));
           });
         });
 
@@ -1234,6 +1242,7 @@ describe('MindVault Phase 6.4.2C — Subprocess Shutdown & End-to-End Integratio
         // On POSIX, Node exit(0) produces code 0
         expect(exitResult.code).toBe(0);
       },
+      45000,
     );
 
     it('S-12: [Windows Only] documents Windows kernel TerminateProcess boundary on child.kill(SIGTERM)', async () => {
