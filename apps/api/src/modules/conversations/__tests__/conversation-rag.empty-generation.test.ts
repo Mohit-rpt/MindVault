@@ -275,4 +275,81 @@ describe('ConversationRAGService — Empty Generation & Finish Reason Handling',
       },
     });
   });
+
+  it('handles empty stream where thought tokens were produced without visible text and reports reasoning failure', async () => {
+    mockLLM.setCustomStreamChunks([
+      {
+        text: '',
+        isFinished: true,
+        finishReason: 'stop',
+        usageMetadata: {
+          promptTokenCount: 150,
+          candidatesTokenCount: 800,
+          thoughtsTokenCount: 800,
+          totalTokenCount: 950,
+        },
+      },
+    ]);
+
+    const request = SendConversationMessageRequestSchema.parse({
+      content: 'Summarize the whole project',
+    });
+
+    const events: any[] = [];
+    for await (const event of ConversationRAGService.streamConversationMessage(
+      session.id,
+      workspace.id,
+      user.id,
+      request,
+    )) {
+      events.push(event);
+    }
+
+    const errorEvent = events.find((e) => e.type === 'error');
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent?.message).toBe(
+      'Model produced reasoning thoughts but no visible response text. Please try refining your query.',
+    );
+
+    const messages = await ConversationRepository.listMessages(session.id, workspace.id);
+    const assistantMsg = messages.find((m) => m.role === 'ASSISTANT');
+    expect(assistantMsg?.status).toBe('FAILED');
+    expect(assistantMsg?.metadata).toMatchObject({
+      finishReason: 'stop',
+      usageMetadata: {
+        thoughtsTokenCount: 800,
+      },
+    });
+  });
+
+  it('allocates 4096 tokens for summary queries to avoid token exhaustion', async () => {
+    let capturedOptions: any = null;
+    const originalStream = mockLLM.generateStream.bind(mockLLM);
+    vi.spyOn(mockLLM, 'generateStream').mockImplementation(async function* (prompt, options) {
+      capturedOptions = options;
+      yield* originalStream(prompt, options);
+    });
+
+    mockLLM.setCustomStreamChunks([
+      { text: 'Summary of the document.', isFinished: false },
+      { text: '', isFinished: true, finishReason: 'stop' },
+    ]);
+
+    const request = SendConversationMessageRequestSchema.parse({
+      content: 'Please summarize the entire document and key findings',
+    });
+
+    const events: any[] = [];
+    for await (const event of ConversationRAGService.streamConversationMessage(
+      session.id,
+      workspace.id,
+      user.id,
+      request,
+    )) {
+      events.push(event);
+    }
+
+    expect(capturedOptions).toBeDefined();
+    expect(capturedOptions?.maxTokens).toBe(4096);
+  });
 });

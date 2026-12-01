@@ -19,6 +19,10 @@ import { SummaryService } from './summary.service.js';
 import { ConversationalPromptBuilder } from '../prompts/conversational.prompt.js';
 import { RetrievalService } from '../../retrieval/services/retrieval.service.js';
 import { GroundingService } from '../../generation/services/grounding.service.js';
+import {
+  resolveEffectiveMaxOutputTokens,
+  formatEmptyGenerationMessage,
+} from '../../generation/services/rag.service.js';
 import { LLMProviderFactory } from '../../generation/providers/provider.factory.js';
 import { ContextAssembler } from '../../retrieval/context/context.assembler.js';
 import { env } from '../../../config/env.js';
@@ -204,10 +208,18 @@ export class ConversationRAGService {
       const provider = LLMProviderFactory.getProvider(request.provider);
       const genStart = performance.now();
 
+      // Targeted token capacity allocation: ensure summary requests have sufficient output capacity
+      // for reasoning thoughts + comprehensive multi-source synthesis, while keeping normal budget for standard chat
+      const effectiveMaxTokens = resolveEffectiveMaxOutputTokens(
+        request.content,
+        request.generation?.maxOutputTokens,
+        env.LLM_MAX_OUTPUT_TOKENS,
+      );
+
       const stream = provider.generateStream(userPrompt, {
         systemPrompt,
         temperature: request.generation?.temperature ?? env.LLM_TEMPERATURE ?? 0.2,
-        maxTokens: request.generation?.maxOutputTokens ?? env.LLM_MAX_OUTPUT_TOKENS ?? 1024,
+        maxTokens: effectiveMaxTokens,
         image: request.image,
         thinkingConfig: request.generation?.thinkingConfig,
         signal: abortSignal,
@@ -252,18 +264,10 @@ export class ConversationRAGService {
           }),
         );
 
-        const reasonUpper = terminalFinishReason?.toUpperCase();
-        let message = 'Model produced an empty generation response.';
-        if (reasonUpper === 'MAX_TOKENS') {
-          message =
-            'Generation reached maximum output token limit before producing an answer. (Reason: MAX_TOKENS)';
-        } else if (reasonUpper === 'SAFETY') {
-          message = 'Generation was blocked by content safety filters. (Reason: SAFETY)';
-        } else if (reasonUpper === 'RECITATION') {
-          message = 'Generation was blocked by recitation policy. (Reason: RECITATION)';
-        } else if (terminalFinishReason && reasonUpper !== 'STOP') {
-          message = `Model produced an empty generation response. (Reason: ${terminalFinishReason})`;
-        }
+        const message = formatEmptyGenerationMessage(
+          terminalFinishReason,
+          terminalUsageMetadata,
+        );
 
         const emptyError = new Error(message);
         (emptyError as any).finishReason = terminalFinishReason;

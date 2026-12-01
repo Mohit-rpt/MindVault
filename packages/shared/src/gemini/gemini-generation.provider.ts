@@ -52,7 +52,7 @@ export interface GeminiGenerationConfig {
 
   /**
    * Primary Gemini generation model identifier.
-   * Defaults to process.env.GEMINI_GENERATION_MODEL || process.env.GEMINI_MODEL || 'gemini-3.5-flash'.
+   * Defaults to process.env.GEMINI_GENERATION_MODEL || process.env.GEMINI_MODEL || 'gemini-3.8-flash'.
    */
   modelName?: string;
 
@@ -123,7 +123,7 @@ export class GeminiGenerationProvider implements LLMProvider {
     const rawModel =
       config?.modelName !== undefined
         ? config.modelName
-        : process.env.GEMINI_GENERATION_MODEL || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+        : process.env.GEMINI_GENERATION_MODEL || process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 
     if (typeof rawModel !== 'string' || rawModel.trim().length === 0) {
       throw new GeminiInvalidRequestError('Model name must be a non-empty string.');
@@ -224,32 +224,35 @@ export class GeminiGenerationProvider implements LLMProvider {
     modelName: string,
     callOptions?: LLMGenerateOptions,
   ): { thinkingLevel?: ThinkingLevel; thinkingBudget?: number } | undefined {
-    // 1. Explicit caller override via options takes precedence if provided
+    const normalized = modelName.toLowerCase().trim();
+    const isGemini3 = normalized.includes('gemini-3');
+    const isGemini25WithThinking =
+      normalized.includes('gemini-2.5') && !normalized.includes('flash-lite');
+
+    // 1. Explicit caller override via options takes precedence when compatible with target model family
     if (callOptions?.thinkingConfig) {
       const { thinkingBudget, thinkingLevel } = callOptions.thinkingConfig;
-      if (thinkingLevel !== undefined) {
+      if (thinkingLevel !== undefined && !isGemini25WithThinking) {
         const parsedLevel =
           ThinkingLevel[thinkingLevel.toUpperCase() as keyof typeof ThinkingLevel] ||
           (thinkingLevel as ThinkingLevel);
         return { thinkingLevel: parsedLevel };
       }
-      if (thinkingBudget !== undefined) {
+      if (thinkingBudget !== undefined && !isGemini3) {
         return { thinkingBudget };
       }
     }
 
-    // 2. Explicit constructor config override
-    if (this.configThinkingLevel !== undefined) {
+    // 2. Explicit constructor config override (guarded against cross-family leakage e.g. legacy GEMINI_THINKING_BUDGET=0 on Gemini 3)
+    if (this.configThinkingLevel !== undefined && !isGemini25WithThinking) {
       return { thinkingLevel: this.configThinkingLevel };
     }
-    if (this.configThinkingBudget !== undefined) {
+    if (this.configThinkingBudget !== undefined && !isGemini3) {
       return { thinkingBudget: this.configThinkingBudget };
     }
 
-    const normalized = modelName.toLowerCase().trim();
-
     // 3. Gemini 3 family: supports thinkingLevel (LOW for document-chat)
-    if (normalized.includes('gemini-3') || normalized.startsWith('gemini-3')) {
+    if (isGemini3) {
       const envLevel = process.env.GEMINI_THINKING_LEVEL?.toUpperCase();
       const level =
         (envLevel && ThinkingLevel[envLevel as keyof typeof ThinkingLevel]) || ThinkingLevel.LOW;
@@ -259,7 +262,7 @@ export class GeminiGenerationProvider implements LLMProvider {
     }
 
     // 4. Gemini 2.5 family: supports thinkingBudget, EXCEPT flash-lite which has no thinking support
-    if (normalized.includes('gemini-2.5') && !normalized.includes('flash-lite')) {
+    if (isGemini25WithThinking) {
       const envBudget = process.env.GEMINI_THINKING_BUDGET !== undefined
         ? parseInt(process.env.GEMINI_THINKING_BUDGET, 10)
         : 0;
@@ -273,12 +276,19 @@ export class GeminiGenerationProvider implements LLMProvider {
   }
 
   /**
-   * Returns prioritized list of candidate models for graceful fallback
+   * Returns prioritized list of candidate models for graceful fallback.
+   * By default, candidate models contain only the configured primary model.
+   * If GEMINI_FALLBACK_MODELS is explicitly configured in the environment,
+   * non-empty valid fallback models are appended (filtering obsolete gemini-2.5 models).
    */
-  private getCandidateModels(): string[] {
-    const fallbackList = process.env.GEMINI_FALLBACK_MODELS
-      ? process.env.GEMINI_FALLBACK_MODELS.split(',').map((m) => m.trim())
-      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  public getCandidateModels(): string[] {
+    const rawFallback = process.env.GEMINI_FALLBACK_MODELS;
+    const fallbackList = rawFallback
+      ? rawFallback
+          .split(',')
+          .map((m) => m.trim())
+          .filter((m) => m.length > 0 && !m.startsWith('gemini-2.5'))
+      : [];
     const list = [this.modelName, ...fallbackList];
     return Array.from(new Set(list));
   }
@@ -306,8 +316,13 @@ export class GeminiGenerationProvider implements LLMProvider {
     const candidates = this.getCandidateModels();
 
     let lastError: unknown = null;
+    let primaryError: GeminiEmbeddingError | null = null;
 
-    for (const model of candidates) {
+    candidateLoop: for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+      const model = candidates[cIdx];
+      const isPrimary = cIdx === 0;
+      const hasMoreCandidates = cIdx < candidates.length - 1;
+
       if (options?.signal?.aborted) {
         throw new Error('CLIENT_ABORTED');
       }
@@ -380,10 +395,23 @@ export class GeminiGenerationProvider implements LLMProvider {
 
           const classified = this.classifyError(err);
           lastError = classified;
+          if (isPrimary && !primaryError) {
+            primaryError = classified;
+          }
 
-          // Non-retryable client errors: fail immediately without retrying or switching models
-          if (!classified.isRetryable) {
+          // Non-retryable client errors on primary model (e.g. 401 Auth, 403 Permission, 400 Bad Request):
+          // Fail fast immediately without retrying or invoking fallbacks
+          if (isPrimary && !classified.isRetryable) {
             throw classified;
+          }
+
+          // Non-retryable error on fallback model (e.g. 404 Model Not Found):
+          // Failover to next candidate model without masking primary model failure
+          if (!isPrimary && !classified.isRetryable) {
+            if (hasMoreCandidates) {
+              continue candidateLoop;
+            }
+            break candidateLoop;
           }
 
           // If retryable and attempts remain, backoff and retry same model
@@ -413,6 +441,22 @@ export class GeminiGenerationProvider implements LLMProvider {
           }
         }
       }
+    }
+
+    if (primaryError) {
+      if (candidates.length > 1) {
+        const chainedMsg = `Gemini generation failed on primary model '${this.modelName}': ${primaryError.message}. Fallbacks also failed: ${(lastError as Error)?.message || 'unavailable'}.`;
+        const err = Object.assign(
+          new (primaryError.constructor as new (msg: string, ...args: any[]) => GeminiEmbeddingError)(
+            chainedMsg,
+            primaryError.statusCode,
+            primaryError,
+          ),
+          { code: primaryError.code, isRetryable: primaryError.isRetryable, cause: primaryError },
+        );
+        throw err;
+      }
+      throw primaryError;
     }
 
     throw lastError ?? new Error(`Gemini generation failed on model '${this.modelName}'.`);
@@ -482,9 +526,14 @@ export class GeminiGenerationProvider implements LLMProvider {
         };
       }> | null = null;
       let lastError: unknown = null;
+      let primaryError: GeminiEmbeddingError | null = null;
 
       // Phase 1: Establish stream connection with model fallback & bounded pre-stream retries
-      for (const model of candidates) {
+      candidateLoop: for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+        const model = candidates[cIdx];
+        const isPrimary = cIdx === 0;
+        const hasMoreCandidates = cIdx < candidates.length - 1;
+
         if (controller.signal.aborted || options?.signal?.aborted) {
           return;
         }
@@ -527,7 +576,7 @@ export class GeminiGenerationProvider implements LLMProvider {
 
             stream = responseStream;
             selectedModel = model;
-            break;
+            break candidateLoop;
           } catch (err: unknown) {
             if (controller.signal.aborted || options?.signal?.aborted) {
               return;
@@ -535,9 +584,22 @@ export class GeminiGenerationProvider implements LLMProvider {
 
             const classified = this.classifyError(err);
             lastError = classified;
+            if (isPrimary && !primaryError) {
+              primaryError = classified;
+            }
 
-            if (!classified.isRetryable) {
+            // Non-retryable error on primary model: fail immediately without invoking fallbacks
+            if (isPrimary && !classified.isRetryable) {
               throw classified;
+            }
+
+            // Non-retryable error on fallback model (e.g. 404 Model Not Found):
+            // Failover to next candidate model without masking primary model failure
+            if (!isPrimary && !classified.isRetryable) {
+              if (hasMoreCandidates) {
+                continue candidateLoop;
+              }
+              break candidateLoop;
             }
 
             if (attempt < this.maxRetries) {
@@ -567,10 +629,6 @@ export class GeminiGenerationProvider implements LLMProvider {
             }
           }
         }
-
-        if (stream) {
-          break;
-        }
       }
 
       if (controller.signal.aborted || options?.signal?.aborted) {
@@ -578,6 +636,21 @@ export class GeminiGenerationProvider implements LLMProvider {
       }
 
       if (!stream) {
+        if (primaryError) {
+          if (candidates.length > 1) {
+            const chainedMsg = `Gemini generation stream failed on primary model '${this.modelName}': ${primaryError.message}. Fallbacks also failed: ${(lastError as Error)?.message || 'unavailable'}.`;
+            const err = Object.assign(
+              new (primaryError.constructor as new (msg: string, ...args: any[]) => GeminiEmbeddingError)(
+                chainedMsg,
+                primaryError.statusCode,
+                primaryError,
+              ),
+              { code: primaryError.code, isRetryable: primaryError.isRetryable, cause: primaryError },
+            );
+            throw err;
+          }
+          throw primaryError;
+        }
         throw lastError ?? new Error(`All Gemini candidate models were unavailable for streaming.`);
       }
 

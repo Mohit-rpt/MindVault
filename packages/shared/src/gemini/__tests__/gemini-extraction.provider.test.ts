@@ -612,8 +612,29 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
       await expect(provider.extract('Chunk failing 503')).rejects.toThrow(
         GeminiServiceUnavailableError,
       );
-      // Candidates: primary (gemini-2.5-flash), then gemini-2.5-flash-lite = 2 models * 2 attempts = 4 calls
-      expect(mockGenerateContent).toHaveBeenCalledTimes(4);
+      // Primary model (gemini-3.8-flash) only by default = 1 model * 2 attempts = 2 calls
+      expect(mockGenerateContent).toHaveBeenCalledTimes(2);
+
+      // Verify configured fallback cycles as well
+      const mockGenerateContent2 = vi.fn().mockImplementation(async () => {
+        const serverErr: any = new Error('Service Unavailable: upstream timeout');
+        serverErr.status = 503;
+        throw serverErr;
+      });
+      process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
+      const providerWithFallback = new GeminiExtractionProvider({
+        apiKey: dummyApiKey,
+        client: { models: { generateContent: mockGenerateContent2 } } as any,
+        maxRetries: 2,
+        initialRetryDelayMs: 10,
+        maxRetryDelayMs: 20,
+      });
+      await expect(providerWithFallback.extract('Chunk failing 503')).rejects.toThrow(
+        GeminiServiceUnavailableError,
+      );
+      // Candidates: primary (gemini-3.8-flash), then gemini-3.5-flash-lite = 2 models * 2 attempts = 4 calls
+      expect(mockGenerateContent2).toHaveBeenCalledTimes(4);
+      delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
     });
   });
 
@@ -852,14 +873,14 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
     it('creates GeminiExtractionProvider instance with correct providerName', () => {
       const provider = new GeminiExtractionProvider({ apiKey: dummyApiKey });
       expect(provider.providerName).toBe('gemini');
-      expect(provider.modelName).toBe('gemini-2.5-flash');
+      expect(provider.modelName).toBe('gemini-3.8-flash');
     });
 
     it('healthCheck returns ok true when apiKey is present', async () => {
       const provider = new GeminiExtractionProvider({ apiKey: dummyApiKey });
       const health = await provider.healthCheck();
       expect(health.ok).toBe(true);
-      expect(health.message).toContain('gemini-2.5-flash');
+      expect(health.message).toContain('gemini-3.8-flash');
     });
 
     it('healthCheck returns ok false when apiKey is absent', async () => {
@@ -880,7 +901,7 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
       const provider = new GeminiExtractionProvider({ apiKey: dummyApiKey });
       const info = await provider.getModelInfo();
       expect(info.providerName).toBe('gemini');
-      expect(info.model).toBe('gemini-2.5-flash');
+      expect(info.model).toBe('gemini-3.8-flash');
       expect(info.maxContextTokens).toBe(1048576);
     });
   });
@@ -935,11 +956,10 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
     it('verifies Gemini extraction operates in isolation without altering Ollama defaults', () => {
       const provider = new GeminiExtractionProvider({ apiKey: dummyApiKey });
       expect(provider.providerName).toBe('gemini');
-      expect(provider.modelName).toBe('gemini-2.5-flash');
-      // Configuration defaults to gemini-2.5-flash with candidates fallback
+      expect(provider.modelName).toBe('gemini-3.8-flash');
+      // Configuration defaults to gemini-3.8-flash with candidates containing primary only
       expect((provider as any).getCandidateModels()).toEqual([
-        'gemini-2.5-flash',
-        'gemini-2.5-flash-lite',
+        'gemini-3.8-flash',
       ]);
     });
   });
@@ -952,37 +972,53 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
     // FINDING-1: Candidate Model Ordering & Deduplication
     // -----------------------------------------------------------------------
     describe('FINDING-1: Candidate Model Ordering & Deduplication', () => {
-      it('prioritizes explicit gemini-2.5-flash-lite as first candidate model', () => {
+      it('prioritizes explicit configured model as primary candidate', () => {
         const provider = new GeminiExtractionProvider({
           apiKey: dummyApiKey,
-          modelName: 'gemini-2.5-flash-lite',
+          modelName: 'gemini-3.5-flash-lite',
         });
         const candidates = provider.getCandidateModels();
-        expect(candidates).toEqual(['gemini-2.5-flash-lite', 'gemini-2.5-flash']);
-        expect(candidates[0]).toBe('gemini-2.5-flash-lite');
+        expect(candidates).toEqual(['gemini-3.5-flash-lite']);
+        expect(candidates[0]).toBe('gemini-3.5-flash-lite');
       });
 
-      it('prioritizes explicit gemini-2.5-flash as first candidate model', () => {
+      it('appends configured fallback models after primary candidate', () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
         const provider = new GeminiExtractionProvider({
           apiKey: dummyApiKey,
-          modelName: 'gemini-2.5-flash',
+          modelName: 'gemini-3.8-flash',
         });
         const candidates = provider.getCandidateModels();
-        expect(candidates).toEqual(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
-        expect(candidates[0]).toBe('gemini-2.5-flash');
+        expect(candidates).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+        expect(candidates[0]).toBe('gemini-3.8-flash');
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
+      });
+
+      it('filters out obsolete gemini-2.5 models from fallback list', () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-2.5-flash, gemini-3.5-flash-lite, gemini-2.5-pro';
+        const provider = new GeminiExtractionProvider({
+          apiKey: dummyApiKey,
+          modelName: 'gemini-3.8-flash',
+        });
+        const candidates = provider.getCandidateModels();
+        expect(candidates).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
       });
 
       it('deduplicates candidate models without redundant entries', () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-3.8-flash, gemini-3.5-flash-lite';
         const provider = new GeminiExtractionProvider({
           apiKey: dummyApiKey,
-          modelName: 'gemini-2.5-flash-lite',
+          modelName: 'gemini-3.8-flash',
         });
         const candidates = provider.getCandidateModels();
         expect(candidates).toHaveLength(2);
-        expect(new Set(candidates).size).toBe(2);
+        expect(candidates).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
       });
 
-      it('places custom external model as primary before default fallbacks', () => {
+      it('places custom external model as primary before configured fallbacks', () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
         const provider = new GeminiExtractionProvider({
           apiKey: dummyApiKey,
           modelName: 'gemini-1.5-pro-custom',
@@ -990,10 +1026,10 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
         const candidates = provider.getCandidateModels();
         expect(candidates).toEqual([
           'gemini-1.5-pro-custom',
-          'gemini-2.5-flash',
-          'gemini-2.5-flash-lite',
+          'gemini-3.5-flash-lite',
         ]);
         expect(candidates[0]).toBe('gemini-1.5-pro-custom');
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
       });
 
       it('executes the explicitly configured model on the first attempt in extract()', async () => {
@@ -1015,13 +1051,13 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
 
         const provider = new GeminiExtractionProvider({
           apiKey: dummyApiKey,
-          modelName: 'gemini-2.5-flash-lite',
+          modelName: 'gemini-3.8-flash',
           client: mockClient,
         });
 
         await provider.extract('Sample chunk');
         expect(requestedModels).toHaveLength(1);
-        expect(requestedModels[0]).toBe('gemini-2.5-flash-lite');
+        expect(requestedModels[0]).toBe('gemini-3.8-flash');
       });
     });
 
@@ -1030,6 +1066,7 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
     // -----------------------------------------------------------------------
     describe('FINDING-2: HTTP 404 Candidate Failover', () => {
       it('fails over to candidate model when primary returns 404 without retrying primary', async () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-3.8-flash';
         const attemptedModels: string[] = [];
         const mockClient: any = {
           models: {
@@ -1061,11 +1098,13 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
         });
 
         const result = await provider.extract('Test failover chunk');
-        expect(attemptedModels).toEqual(['gemini-deprecated-model', 'gemini-2.5-flash']);
+        expect(attemptedModels).toEqual(['gemini-deprecated-model', 'gemini-3.8-flash']);
         expect(result.entities[0].name).toBe('Fallback Success');
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
       });
 
       it('fails closed and preserves 404 status when all candidates return 404', async () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-backup-model';
         const attemptedModels: string[] = [];
         const mockClient: any = {
           models: {
@@ -1085,8 +1124,9 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
         });
 
         await expect(provider.extract('Chunk for 404')).rejects.toThrow(GeminiNotFoundError);
-        // Default candidates: gemini-2.5-flash (1 attempt), gemini-2.5-flash-lite (1 attempt)
-        expect(attemptedModels).toEqual(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+        // Candidates: gemini-3.8-flash (1 attempt), gemini-backup-model (1 attempt)
+        expect(attemptedModels).toEqual(['gemini-3.8-flash', 'gemini-backup-model']);
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
       });
 
       it('does NOT fail over on authentication errors (401)', async () => {
@@ -1110,15 +1150,16 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
 
         await expect(provider.extract('Chunk')).rejects.toThrow(GeminiAuthenticationError);
         expect(attemptedModels).toHaveLength(1);
-        expect(attemptedModels[0]).toBe('gemini-2.5-flash');
+        expect(attemptedModels[0]).toBe('gemini-3.8-flash');
       });
 
       it('preserves caller cancellation if signal aborts during 404 fallback', async () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-backup-model';
         const controller = new AbortController();
         const mockClient: any = {
           models: {
             generateContent: vi.fn().mockImplementation(async (params) => {
-              if (params.model === 'gemini-2.5-flash') {
+              if (params.model === 'gemini-3.8-flash') {
                 // Abort caller signal right after 404 from primary model
                 controller.abort();
                 const notFound: any = new Error('Model not found (404)');
@@ -1140,6 +1181,47 @@ describe('GeminiExtractionProvider (Phase 1B.3)', () => {
         await expect(
           provider.extract('Chunk', { abortSignal: controller.signal }),
         ).rejects.toThrow('CLIENT_ABORTED');
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
+      });
+
+      it('does NOT mask primary 503 error when configured fallback returns 404', async () => {
+        process.env.GEMINI_EXTRACTION_FALLBACK_MODELS = 'gemini-nonexistent-fallback';
+        const attemptedModels: string[] = [];
+        const mockClient: any = {
+          models: {
+            generateContent: vi.fn().mockImplementation(async (params) => {
+              attemptedModels.push(params.model);
+              if (params.model === 'gemini-3.8-flash') {
+                const srvErr: any = new Error('Service Unavailable (503)');
+                srvErr.status = 503;
+                throw srvErr;
+              }
+              const notFoundErr: any = new Error('Fallback model not found (404)');
+              notFoundErr.status = 404;
+              throw notFoundErr;
+            }),
+          },
+        };
+
+        const provider = new GeminiExtractionProvider({
+          apiKey: dummyApiKey,
+          client: mockClient,
+          maxRetries: 2,
+          initialRetryDelayMs: 10,
+          maxRetryDelayMs: 20,
+        });
+
+        // Crucial: Must throw GeminiServiceUnavailableError (503), NOT GeminiNotFoundError (404)
+        await expect(provider.extract('Chunk for 503 preservation')).rejects.toThrow(
+          GeminiServiceUnavailableError,
+        );
+        // Primary was attempted 2 times (1 + 1 retry), fallback attempted 1 time
+        expect(attemptedModels).toEqual([
+          'gemini-3.8-flash',
+          'gemini-3.8-flash',
+          'gemini-nonexistent-fallback',
+        ]);
+        delete process.env.GEMINI_EXTRACTION_FALLBACK_MODELS;
       });
     });
 

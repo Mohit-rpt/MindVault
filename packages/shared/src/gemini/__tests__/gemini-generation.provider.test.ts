@@ -26,7 +26,7 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   GeminiGenerationProvider,
   GeminiAuthenticationError,
@@ -562,7 +562,7 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
       expect(callCount).toBe(1);
     });
 
-    it('strictly limits retries to maxRetries attempts across candidate models', async () => {
+    it('strictly limits retries to maxRetries attempts for primary model when no fallbacks configured', async () => {
       const mockGenerateContent = vi.fn().mockRejectedValue({
         status: 429,
         message: 'Rate limit exceeded',
@@ -580,9 +580,37 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
         maxRetryDelayMs: 3,
       });
 
-      // 2 candidate models (gemini-2.5-flash, gemini-2.5-flash-lite) * 2 attempts = 4 total calls
+      // 1 primary model * 2 attempts = 2 total calls
       await expect(provider.generate('Rate limited')).rejects.toThrow(GeminiQuotaExhaustedError);
-      expect(mockGenerateContent).toHaveBeenCalledTimes(4);
+      expect(mockGenerateContent).toHaveBeenCalledTimes(2);
+    });
+
+    it('strictly limits retries across candidate models when fallbacks are configured', async () => {
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
+      try {
+        const mockGenerateContent = vi.fn().mockRejectedValue({
+          status: 429,
+          message: 'Rate limit exceeded',
+        });
+
+        const mockClient: any = {
+          models: { generateContent: mockGenerateContent },
+        };
+
+        const provider = new GeminiGenerationProvider({
+          apiKey: dummyApiKey,
+          client: mockClient,
+          maxRetries: 2,
+          initialRetryDelayMs: 1,
+          maxRetryDelayMs: 3,
+        });
+
+        // 2 candidate models * 2 attempts = 4 total calls
+        await expect(provider.generate('Rate limited')).rejects.toThrow(GeminiQuotaExhaustedError);
+        expect(mockGenerateContent).toHaveBeenCalledTimes(4);
+      } finally {
+        delete process.env.GEMINI_FALLBACK_MODELS;
+      }
     });
   });
 
@@ -1047,11 +1075,11 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
       expect(provider.modelName).toBe('gemini-2.0-flash');
     });
 
-    it('defaults to gemini-2.5-flash when modelName is undefined', () => {
+    it('defaults to gemini-3.8-flash when modelName is undefined', () => {
       const provider = new GeminiGenerationProvider({
         apiKey: dummyApiKey,
       });
-      expect(provider.modelName).toBe('gemini-2.5-flash');
+      expect(provider.modelName).toBe('gemini-3.8-flash');
     });
 
     it('throws GeminiInvalidRequestError when modelName is empty string or whitespace', () => {
@@ -1080,7 +1108,7 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
       });
 
       expect(provider.providerName).toBe('gemini');
-      expect(provider.modelName).toBe('gemini-2.5-flash');
+      expect(provider.modelName).toBe('gemini-3.8-flash');
       expect(typeof provider.generate).toBe('function');
       expect(typeof provider.generateStream).toBe('function');
       expect(typeof provider.getModelInfo).toBe('function');
@@ -1088,7 +1116,7 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
 
       const info = await provider.getModelInfo();
       expect(info.providerName).toBe('gemini');
-      expect(info.model).toBe('gemini-2.5-flash');
+      expect(info.model).toBe('gemini-3.8-flash');
       expect(info.maxContextTokens).toBe(1048576);
     });
   });
@@ -1188,6 +1216,26 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
           }),
         }),
       );
+    });
+
+    it('ignores legacy GEMINI_THINKING_BUDGET env var on Gemini 3 models', () => {
+      const prevBudget = process.env.GEMINI_THINKING_BUDGET;
+      process.env.GEMINI_THINKING_BUDGET = '0';
+      try {
+        const provider = new GeminiGenerationProvider({
+          apiKey: dummyApiKey,
+          modelName: 'gemini-3.8-flash',
+        });
+        const config = provider.getThinkingConfigForModel('gemini-3.8-flash');
+        expect(config).toEqual({ thinkingLevel: ThinkingLevel.LOW });
+        expect(config).not.toHaveProperty('thinkingBudget');
+      } finally {
+        if (prevBudget === undefined) {
+          delete process.env.GEMINI_THINKING_BUDGET;
+        } else {
+          process.env.GEMINI_THINKING_BUDGET = prevBudget;
+        }
+      }
     });
   });
 
@@ -1307,6 +1355,201 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
         isFinished: true,
         finishReason: 'safety',
       });
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 23. Phase 7 Targeted Gemini Generation Reliability & Fallback Tests
+  // -------------------------------------------------------------------------
+  describe('23. Fallback reliability and error preservation (Phase 7)', () => {
+    afterEach(() => {
+      delete process.env.GEMINI_FALLBACK_MODELS;
+      delete process.env.GEMINI_MODEL;
+    });
+
+    it('primary model succeeds without invoking fallback', async () => {
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
+      const requestedModels: string[] = [];
+      const mockClient: any = {
+        models: {
+          generateContent: vi.fn().mockImplementation(async (params) => {
+            requestedModels.push(params.model);
+            return {
+              text: 'Primary model response',
+              candidates: [{ finishReason: 'STOP' }],
+            };
+          }),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+      });
+
+      const res = await provider.generate('Hello');
+      expect(res.text).toBe('Primary model response');
+      expect(requestedModels).toEqual(['gemini-3.8-flash']);
+    });
+
+    it('primary 503 triggers retry behavior on primary model', async () => {
+      const requestedModels: string[] = [];
+      const mockClient: any = {
+        models: {
+          generateContent: vi.fn().mockImplementation(async (params) => {
+            requestedModels.push(params.model);
+            if (requestedModels.length === 1) {
+              const err: any = new Error('Model overloaded');
+              err.status = 503;
+              throw err;
+            }
+            return {
+              text: 'Recovered after 503',
+              candidates: [{ finishReason: 'STOP' }],
+            };
+          }),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+        maxRetries: 3,
+        initialRetryDelayMs: 1,
+        maxRetryDelayMs: 2,
+      });
+
+      const res = await provider.generate('Retry test');
+      expect(res.text).toBe('Recovered after 503');
+      expect(requestedModels).toEqual(['gemini-3.8-flash', 'gemini-3.8-flash']);
+    });
+
+    it('a verified fallback is attempted when configured and primary fails', async () => {
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
+      const requestedModels: string[] = [];
+      const mockClient: any = {
+        models: {
+          generateContent: vi.fn().mockImplementation(async (params) => {
+            requestedModels.push(params.model);
+            if (params.model === 'gemini-3.8-flash') {
+              const err: any = new Error('503 Service Unavailable');
+              err.status = 503;
+              throw err;
+            }
+            return {
+              text: 'Fallback success response',
+              candidates: [{ finishReason: 'STOP' }],
+            };
+          }),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+        maxRetries: 2,
+        initialRetryDelayMs: 1,
+        maxRetryDelayMs: 2,
+      });
+
+      const res = await provider.generate('Fallback test');
+      expect(res.text).toBe('Fallback success response');
+      expect(requestedModels).toEqual([
+        'gemini-3.8-flash',
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+      ]);
+    });
+
+    it('filters out invalid and obsolete 2.5 models from GEMINI_FALLBACK_MODELS', () => {
+      process.env.GEMINI_FALLBACK_MODELS = '  gemini-2.5-flash, , gemini-3.5-flash-lite , gemini-2.5-flash-lite, ';
+      const provider = new GeminiGenerationProvider({ apiKey: dummyApiKey });
+      const candidates = provider.getCandidateModels();
+      expect(candidates).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    });
+
+    it('never uses obsolete 2.5 models by default', () => {
+      const provider = new GeminiGenerationProvider({ apiKey: dummyApiKey });
+      const candidates = provider.getCandidateModels();
+      expect(candidates).toEqual(['gemini-3.8-flash']);
+      expect(candidates.some((m) => m.includes('2.5'))).toBe(false);
+    });
+
+    it('a fallback 404 does not mask the original primary 503 failure', async () => {
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-deprecated-fallback';
+      const requestedModels: string[] = [];
+      const mockClient: any = {
+        models: {
+          generateContent: vi.fn().mockImplementation(async (params) => {
+            requestedModels.push(params.model);
+            if (params.model === 'gemini-3.8-flash') {
+              const err: any = new Error('Primary high demand overload');
+              err.status = 503;
+              throw err;
+            }
+            const err404: any = new Error('Model models/gemini-deprecated-fallback is no longer available');
+            err404.status = 404;
+            throw err404;
+          }),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+        maxRetries: 2,
+        initialRetryDelayMs: 1,
+        maxRetryDelayMs: 2,
+      });
+
+      // The error thrown must be GeminiServiceUnavailableError (status 503) from primary model, NOT 404!
+      await expect(provider.generate('Failover test')).rejects.toThrow(GeminiServiceUnavailableError);
+      expect(requestedModels).toEqual([
+        'gemini-3.8-flash',
+        'gemini-3.8-flash',
+        'gemini-deprecated-fallback',
+      ]);
+    });
+
+    it('fallback 404 does not mask primary failure in streaming mode', async () => {
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-deprecated-fallback';
+      const requestedModels: string[] = [];
+      const mockClient: any = {
+        models: {
+          generateContentStream: vi.fn().mockImplementation(async (params) => {
+            requestedModels.push(params.model);
+            if (params.model === 'gemini-3.8-flash') {
+              const err: any = new Error('Primary high demand overload');
+              err.status = 503;
+              throw err;
+            }
+            const err404: any = new Error('Model models/gemini-deprecated-fallback not found');
+            err404.status = 404;
+            throw err404;
+          }),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+        maxRetries: 2,
+        initialRetryDelayMs: 1,
+        maxRetryDelayMs: 2,
+      });
+
+      async function consumeStream() {
+        for await (const chunk of provider.generateStream('Streaming failover test')) {
+          // no-op
+        }
+      }
+
+      await expect(consumeStream()).rejects.toThrow(GeminiServiceUnavailableError);
+      expect(requestedModels).toEqual([
+        'gemini-3.8-flash',
+        'gemini-3.8-flash',
+        'gemini-deprecated-fallback',
+      ]);
     });
   });
 });

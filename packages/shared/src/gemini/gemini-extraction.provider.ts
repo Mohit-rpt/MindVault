@@ -146,7 +146,7 @@ export class GeminiExtractionProvider implements IKnowledgeExtractionProvider {
     const rawModel =
       config?.modelName !== undefined
         ? config.modelName
-        : process.env.GEMINI_EXTRACTION_MODEL || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+        : process.env.GEMINI_EXTRACTION_MODEL || process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 
     if (typeof rawModel !== 'string' || rawModel.trim().length === 0) {
       throw new GeminiInvalidRequestError('Model name must be a non-empty string.');
@@ -185,12 +185,18 @@ export class GeminiExtractionProvider implements IKnowledgeExtractionProvider {
   /**
    * Resolves prioritized candidate models for graceful fallback without duplicate attempts.
    * Explicitly configured model is always primary (first attempt).
+   * Fallback models are appended only when explicitly configured, filtering obsolete gemini-2.5 models.
    */
   public getCandidateModels(): string[] {
-    const defaultCandidates = process.env.GEMINI_FALLBACK_MODELS
-      ? process.env.GEMINI_FALLBACK_MODELS.split(',').map((m) => m.trim())
-      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
-    return Array.from(new Set([this.modelName, ...defaultCandidates]));
+    const rawFallback =
+      process.env.GEMINI_EXTRACTION_FALLBACK_MODELS || process.env.GEMINI_FALLBACK_MODELS;
+    const fallbackList = rawFallback
+      ? rawFallback
+          .split(',')
+          .map((m) => m.trim())
+          .filter((m) => m.length > 0 && !m.startsWith('gemini-2.5'))
+      : [];
+    return Array.from(new Set([this.modelName, ...fallbackList]));
   }
 
   /**
@@ -358,9 +364,11 @@ export class GeminiExtractionProvider implements IKnowledgeExtractionProvider {
     const candidates = this.getCandidateModels();
     let totalAttempts = 0;
     let lastError: unknown = null;
+    let primaryError: GeminiEmbeddingError | null = null;
 
     candidateLoop: for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
       const model = candidates[cIdx];
+      const isPrimary = cIdx === 0;
       const hasMoreCandidates = cIdx < candidates.length - 1;
 
       if (context?.abortSignal?.aborted) {
@@ -432,17 +440,33 @@ export class GeminiExtractionProvider implements IKnowledgeExtractionProvider {
 
           const classified = this.classifyError(err);
           lastError = classified;
+          if (isPrimary && !primaryError) {
+            primaryError = classified;
+          }
 
           // 1. Model Not Found (HTTP 404): Failover to next candidate model without retrying current model
           if (classified instanceof GeminiNotFoundError) {
             if (hasMoreCandidates && totalAttempts < this.maxTotalAttempts) {
               continue candidateLoop;
             }
+            if (primaryError && candidates.length > 1) {
+              throw primaryError;
+            }
             throw classified;
           }
 
-          // 2. Permanent non-retryable client errors (401, 403, 400, Schema 422): Fail fast immediately
+          // 2. Permanent non-retryable client errors (401, 403, 400, Schema 422):
+          // Fail fast immediately on primary. On fallback, failover to next candidate if available.
           if (!classified.isRetryable) {
+            if (isPrimary) {
+              throw classified;
+            }
+            if (hasMoreCandidates && totalAttempts < this.maxTotalAttempts) {
+              continue candidateLoop;
+            }
+            if (primaryError && candidates.length > 1) {
+              throw primaryError;
+            }
             throw classified;
           }
 
@@ -481,11 +505,17 @@ export class GeminiExtractionProvider implements IKnowledgeExtractionProvider {
             continue candidateLoop;
           }
 
+          if (primaryError && candidates.length > 1) {
+            throw primaryError;
+          }
           throw classified;
         }
       }
     }
 
+    if (primaryError && candidates.length > 1) {
+      throw primaryError;
+    }
     throw lastError ?? new Error(`Gemini graph extraction failed on model '${this.modelName}'.`);
   }
 

@@ -116,7 +116,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
 
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                     <Zap className="w-2.5 h-2.5 fill-current" />
-                    <span>Gemini 3.5 Flash</span>
+                    <span>Gemini 3.8 Flash</span>
                   </span>
                 </div>
 

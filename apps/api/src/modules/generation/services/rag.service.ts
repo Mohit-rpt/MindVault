@@ -26,6 +26,43 @@ import { getSystemPrompt } from '../prompts/system.prompt.js';
 import { RAGPromptBuilder } from '../prompts/rag.prompt.js';
 import { GroundingService } from './grounding.service.js';
 
+export function resolveEffectiveMaxOutputTokens(
+  query: string,
+  requestedMaxTokens?: number,
+  envMaxTokens?: number,
+): number {
+  const isSummaryQuery = /\b(summar\w*|overview|executive summary|key takeaways|tl;?dr)\b/i.test(
+    query,
+  );
+  if (isSummaryQuery) {
+    return Math.max(requestedMaxTokens ?? 1024, envMaxTokens ?? 1024, 4096);
+  }
+  return requestedMaxTokens ?? envMaxTokens ?? 1024;
+}
+
+export function formatEmptyGenerationMessage(
+  finishReason?: string,
+  usageMetadata?: { thoughtsTokenCount?: number },
+): string {
+  const reasonUpper = finishReason?.toUpperCase();
+  if (reasonUpper === 'MAX_TOKENS') {
+    return 'Generation reached maximum output token limit before producing an answer. (Reason: MAX_TOKENS)';
+  }
+  if (reasonUpper === 'SAFETY') {
+    return 'Generation was blocked by content safety filters. (Reason: SAFETY)';
+  }
+  if (reasonUpper === 'RECITATION') {
+    return 'Generation was blocked by recitation policy. (Reason: RECITATION)';
+  }
+  if (usageMetadata?.thoughtsTokenCount && usageMetadata.thoughtsTokenCount > 0) {
+    return 'Model produced reasoning thoughts but no visible response text. Please try refining your query.';
+  }
+  if (finishReason && reasonUpper !== 'STOP') {
+    return `Model produced an empty generation response. (Reason: ${finishReason})`;
+  }
+  return 'Model produced an empty generation response.';
+}
+
 export class RAGService {
   /**
    * Non-Streaming Evidence-Grounded Answer Generation.
@@ -70,10 +107,14 @@ export class RAGService {
     // 3. LLM Generation
     const provider = LLMProviderFactory.getProvider();
     const genStart = performance.now();
+    const effectiveMaxTokens = resolveEffectiveMaxOutputTokens(
+      request.query,
+      request.generation?.maxOutputTokens,
+    );
     const generationResult = await provider.generate(prompt, {
       systemPrompt,
       temperature: request.generation?.temperature ?? 0.2,
-      maxTokens: request.generation?.maxOutputTokens ?? 1024,
+      maxTokens: effectiveMaxTokens,
     });
     timings.generationDurationMs = Math.round((performance.now() - genStart) * 100) / 100;
 
@@ -178,11 +219,15 @@ export class RAGService {
           }
         | undefined;
       const genStart = performance.now();
+      const effectiveMaxTokens = resolveEffectiveMaxOutputTokens(
+        request.query,
+        request.generation?.maxOutputTokens,
+      );
 
       const stream = provider.generateStream(prompt, {
         systemPrompt,
         temperature: request.generation?.temperature ?? 0.2,
-        maxTokens: request.generation?.maxOutputTokens ?? 1024,
+        maxTokens: effectiveMaxTokens,
         thinkingConfig: request.generation?.thinkingConfig,
         signal: abortSignal,
       });
@@ -222,20 +267,7 @@ export class RAGService {
           }),
         );
 
-        const reasonUpper = terminalFinishReason?.toUpperCase();
-        let message = 'Model produced an empty generation response.';
-        if (reasonUpper === 'MAX_TOKENS') {
-          message =
-            'Generation reached maximum output token limit before producing an answer. (Reason: MAX_TOKENS)';
-        } else if (reasonUpper === 'SAFETY') {
-          message = 'Generation was blocked by content safety filters. (Reason: SAFETY)';
-        } else if (reasonUpper === 'RECITATION') {
-          message = 'Generation was blocked by recitation policy. (Reason: RECITATION)';
-        } else if (terminalFinishReason && reasonUpper !== 'STOP') {
-          message = `Model produced an empty generation response. (Reason: ${terminalFinishReason})`;
-        }
-
-        throw new Error(message);
+        throw new Error(formatEmptyGenerationMessage(terminalFinishReason, terminalUsageMetadata));
       }
 
       const generationDurationMs = Math.round((performance.now() - genStart) * 100) / 100;

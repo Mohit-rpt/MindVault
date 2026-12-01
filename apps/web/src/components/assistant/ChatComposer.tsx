@@ -229,10 +229,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             {/* Active Gemini Model Badge */}
             <div
               className="flex items-center gap-1.5 px-2 py-1 rounded-lg border border-theme-border/70 bg-theme-surface-secondary/60 text-[11px] text-theme-text-secondary select-none"
-              title="Powered by Google Gemini 3.5 Flash (reasoning + vision enabled)"
+              title="Powered by Google Gemini 3.8 Flash (reasoning + vision enabled)"
             >
               <Zap className="w-3 h-3 text-amber-600 dark:text-amber-400 fill-current" />
-              <span className="font-medium text-theme-text">Gemini 3.5 Flash</span>
+              <span className="font-medium text-theme-text">Gemini 3.8 Flash</span>
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Connected & Ready" />
             </div>
 
