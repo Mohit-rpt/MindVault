@@ -575,46 +575,61 @@ describe('Phase 6.0 Database Foundation & Referential Integrity', () => {
         },
       });
 
-      // 2. Setup temporary table and nested trigger that fires at trigger_depth >= 2
-      await prisma.$executeRawUnsafe(`
-        CREATE TEMP TABLE temp_bypass_invoker (
-          id text PRIMARY KEY,
-          target_alias_id text NOT NULL
-        );
-      `);
-
-      await prisma.$executeRawUnsafe(`
-        CREATE OR REPLACE FUNCTION trg_test_nested_bypass_attempt()
-        RETURNS TRIGGER AS $$
-        BEGIN
-          DELETE FROM "graph_entity_aliases" WHERE "id" = OLD.target_alias_id;
-          RETURN OLD;
-        END;
-        $$ LANGUAGE plpgsql;
-      `);
-
-      await prisma.$executeRawUnsafe(`
-        CREATE TRIGGER trg_test_nested_bypass
-        AFTER DELETE ON temp_bypass_invoker
-        FOR EACH ROW
-        EXECUTE FUNCTION trg_test_nested_bypass_attempt();
-      `);
-
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO temp_bypass_invoker (id, target_alias_id) VALUES ('invoker_1', '${aliasRow.id}');
-      `);
-
-      // 3. Delete from temp_bypass_invoker, which fires trg_test_nested_bypass_attempt at trigger_depth 2
+      // 2. Setup temporary table and nested trigger on a single pinned transaction connection
+      //    with pg_temp function scoping and a SAVEPOINT around the expected failing DELETE.
       let capturedError: any = null;
-      try {
-        await prisma.$executeRawUnsafe(`DELETE FROM temp_bypass_invoker WHERE id = 'invoker_1';`);
-      } catch (err: any) {
-        capturedError = err;
-      }
+      await prisma.$transaction(async (tx) => {
+        try {
+          await tx.$executeRawUnsafe(`
+            CREATE TEMP TABLE temp_bypass_invoker (
+              id text PRIMARY KEY,
+              target_alias_id text NOT NULL
+            ) ON COMMIT DROP;
+          `);
 
-      // Cleanup temp table and function
-      await prisma.$executeRawUnsafe(`DROP TABLE IF EXISTS temp_bypass_invoker;`);
-      await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS trg_test_nested_bypass_attempt;`);
+          await tx.$executeRawUnsafe(`
+            CREATE OR REPLACE FUNCTION pg_temp.trg_test_nested_bypass_attempt()
+            RETURNS TRIGGER AS $$
+            BEGIN
+              DELETE FROM "graph_entity_aliases" WHERE "id" = OLD.target_alias_id;
+              RETURN OLD;
+            END;
+            $$ LANGUAGE plpgsql;
+          `);
+
+          await tx.$executeRawUnsafe(`
+            CREATE TRIGGER trg_test_nested_bypass
+            AFTER DELETE ON temp_bypass_invoker
+            FOR EACH ROW
+            EXECUTE FUNCTION pg_temp.trg_test_nested_bypass_attempt();
+          `);
+
+          await tx.$executeRawUnsafe(
+            `INSERT INTO temp_bypass_invoker (id, target_alias_id) VALUES ('invoker_1', $1);`,
+            aliasRow.id,
+          );
+
+          // 3. Delete from temp_bypass_invoker, which fires pg_temp.trg_test_nested_bypass_attempt at trigger_depth 2
+          await tx.$executeRawUnsafe(`SAVEPOINT sp_nested_bypass_attempt;`);
+          try {
+            await tx.$executeRawUnsafe(`DELETE FROM temp_bypass_invoker WHERE id = 'invoker_1';`);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_nested_bypass_attempt;`);
+          } catch (err: any) {
+            capturedError = err;
+            await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT sp_nested_bypass_attempt;`);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_nested_bypass_attempt;`);
+          }
+        } finally {
+          // Cleanup temp table and pg_temp function on the same pinned connection
+          await tx.$executeRawUnsafe(`DROP TABLE IF EXISTS temp_bypass_invoker;`);
+          await tx.$executeRawUnsafe(
+            `DROP FUNCTION IF EXISTS pg_temp.trg_test_nested_bypass_attempt();`,
+          );
+        }
+      }, {
+        maxWait: 10000,
+        timeout: 20000,
+      });
 
       // 4. Assert that the nested trigger was blocked with exact SQLSTATE 23505
       expect(capturedError).not.toBeNull();
