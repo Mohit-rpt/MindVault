@@ -1551,5 +1551,156 @@ describe('GeminiGenerationProvider (Phase 1B.2)', () => {
         'gemini-deprecated-fallback',
       ]);
     });
+
+    it('should fail fast on 400 FAILED_PRECONDITION (location unsupported) without triggering fallback in generate() or generateStream()', async () => {
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
+      const requestedModels: string[] = [];
+      const locationErr: any = new Error(
+        '400 FAILED_PRECONDITION: User location is not supported for the API use.',
+      );
+      locationErr.status = 400;
+
+      const mockClient: any = {
+        models: {
+          generateContent: vi.fn().mockImplementation(async (params) => {
+            requestedModels.push(params.model);
+            throw locationErr;
+          }),
+          generateContentStream: vi.fn().mockImplementation(async (params) => {
+            requestedModels.push(params.model);
+            throw locationErr;
+          }),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+        maxRetries: 2,
+        initialRetryDelayMs: 1,
+        maxRetryDelayMs: 2,
+      });
+
+      await expect(provider.generate('Location test')).rejects.toThrow(GeminiInvalidRequestError);
+      expect(requestedModels).toEqual(['gemini-3.8-flash']);
+
+      requestedModels.length = 0;
+      async function consumeStream() {
+        for await (const _chunk of provider.generateStream('Location stream test')) {
+          // no-op
+        }
+      }
+
+      await expect(consumeStream()).rejects.toThrow(GeminiInvalidRequestError);
+      expect(requestedModels).toEqual(['gemini-3.8-flash']);
+    });
+
+    it('should filter deprecated gemini-3.5-flash and gemini-2.5* while preserving gemini-3.5-flash-lite and config fallbackModels', () => {
+      process.env.GEMINI_FALLBACK_MODELS =
+        'gemini-2.5-flash, gemini-3.5-flash, gemini-3.5-flash-lite, gemini-3.6-flash';
+
+      const providerFromEnv = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: {} as any,
+      });
+      expect(providerFromEnv.getCandidateModels()).toEqual([
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-3.6-flash',
+      ]);
+
+      delete process.env.GEMINI_FALLBACK_MODELS;
+      const providerFromConfig = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: {} as any,
+        fallbackModels: ['gemini-3.5-flash', 'gemini-3.5-flash-lite'],
+      });
+      expect(providerFromConfig.getCandidateModels()).toEqual([
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+      ]);
+    });
+
+    it('should honor Retry-After header on 429 and log sanitized GEMINI_RETRY_ATTEMPT and GEMINI_MODEL_FAILOVER events', async () => {
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-3.5-flash-lite';
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const err429: any = new Error('RESOURCE_EXHAUSTED: rate limit');
+      err429.status = 429;
+      err429.headers = { 'retry-after': '0.05' };
+
+      const err503: any = new Error('503 high demand');
+      err503.status = 503;
+
+      const mockClient: any = {
+        models: {
+          generateContent: vi
+            .fn()
+            .mockRejectedValueOnce(err429)
+            .mockRejectedValueOnce(err503)
+            .mockResolvedValueOnce({
+              text: 'Fallback succeeded',
+              candidates: [{ finishReason: 'STOP' }],
+              usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+            }),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+        maxRetries: 2,
+        initialRetryDelayMs: 1,
+        maxRetryDelayMs: 5,
+      });
+
+      const result = await provider.generate('Retry-After test');
+      expect(result.text).toBe('Fallback succeeded');
+      expect(mockClient.models.generateContent).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: 'gemini-3.5-flash-lite' }),
+      );
+
+      const events = warnSpy.mock.calls.map((c) => JSON.parse(String(c[0])));
+      const retryEvent = events.find((e) => e.event === 'GEMINI_RETRY_ATTEMPT');
+      const failoverEvent = events.find((e) => e.event === 'GEMINI_MODEL_FAILOVER');
+
+      expect(retryEvent).toBeDefined();
+      expect(retryEvent.statusCode).toBe(429);
+      expect(retryEvent.delayMs).toBeGreaterThanOrEqual(50);
+
+      expect(failoverEvent).toBeDefined();
+      expect(failoverEvent.model).toBe('gemini-3.8-flash');
+      expect(failoverEvent.nextModel).toBe('gemini-3.5-flash-lite');
+      expect(failoverEvent.statusCode).toBe(503);
+
+      warnSpy.mockRestore();
+    });
+
+    it('should abort promptly during retry backoff when caller signal cancels', async () => {
+      const controller = new AbortController();
+      const err503: any = new Error('503 high demand');
+      err503.status = 503;
+
+      const mockClient: any = {
+        models: {
+          generateContent: vi.fn().mockRejectedValue(err503),
+        },
+      };
+
+      const provider = new GeminiGenerationProvider({
+        apiKey: dummyApiKey,
+        client: mockClient,
+        maxRetries: 3,
+        initialRetryDelayMs: 5000,
+        maxRetryDelayMs: 5000,
+      });
+
+      setTimeout(() => controller.abort(), 30);
+
+      await expect(
+        provider.generate('Cancel during retry', { signal: controller.signal }),
+      ).rejects.toThrow('CLIENT_ABORTED');
+      expect(mockClient.models.generateContent).toHaveBeenCalledTimes(1);
+    });
   });
 });

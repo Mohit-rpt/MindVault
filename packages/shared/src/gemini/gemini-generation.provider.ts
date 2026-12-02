@@ -57,6 +57,12 @@ export interface GeminiGenerationConfig {
   modelName?: string;
 
   /**
+   * Optional ordered list of fallback model identifiers for retryable capacity errors (e.g. 503/429).
+   * Defaults to process.env.GEMINI_FALLBACK_MODELS.
+   */
+  fallbackModels?: string[];
+
+  /**
    * Request timeout in milliseconds (default 60,000ms).
    */
   timeoutMs?: number;
@@ -115,6 +121,7 @@ export class GeminiGenerationProvider implements LLMProvider {
   private readonly maxRetryDelayMs: number;
   private readonly defaultTemperature: number;
   private readonly defaultMaxOutputTokens: number;
+  private readonly configFallbackModels?: string[];
   private readonly configThinkingBudget?: number;
   private readonly configThinkingLevel?: ThinkingLevel;
   private readonly client: GoogleGenAI;
@@ -130,6 +137,7 @@ export class GeminiGenerationProvider implements LLMProvider {
     }
 
     this.modelName = rawModel.trim();
+    this.configFallbackModels = config?.fallbackModels;
 
     const rawKey = config?.apiKey || process.env.GEMINI_API_KEY || '';
     this.apiKey = rawKey.trim();
@@ -278,19 +286,109 @@ export class GeminiGenerationProvider implements LLMProvider {
   /**
    * Returns prioritized list of candidate models for graceful fallback.
    * By default, candidate models contain only the configured primary model.
-   * If GEMINI_FALLBACK_MODELS is explicitly configured in the environment,
-   * non-empty valid fallback models are appended (filtering obsolete gemini-2.5 models).
+   * If GEMINI_FALLBACK_MODELS is explicitly configured in the environment
+   * (or config.fallbackModels is provided), non-empty valid fallback models
+   * are appended (filtering deprecated gemini-2.5* and gemini-3.5-flash models).
    */
   public getCandidateModels(): string[] {
     const rawFallback = process.env.GEMINI_FALLBACK_MODELS;
-    const fallbackList = rawFallback
-      ? rawFallback
-          .split(',')
-          .map((m) => m.trim())
-          .filter((m) => m.length > 0 && !m.startsWith('gemini-2.5'))
-      : [];
+    const rawList =
+      rawFallback !== undefined
+        ? rawFallback.split(',').map((m) => m.trim())
+        : (this.configFallbackModels ?? []).map((m) => m.trim());
+    const fallbackList = rawList.filter(
+      (m) => m.length > 0 && !m.startsWith('gemini-2.5') && m !== 'gemini-3.5-flash',
+    );
     const list = [this.modelName, ...fallbackList];
     return Array.from(new Set(list));
+  }
+
+  /**
+   * Extracts Retry-After (seconds or HTTP-date) or Google RetryInfo retryDelay (e.g. "12s") in ms.
+   */
+  private extractRetryAfterMs(error: unknown): number | null {
+    if (!error || typeof error !== 'object') return null;
+    const err = error as Record<string, any>;
+
+    // 1. Check standard HTTP Retry-After header (plain object or Headers-like .get())
+    const headers = err.headers ?? err.response?.headers;
+    let retryAfterRaw: string | null = null;
+    if (headers && typeof headers.get === 'function') {
+      retryAfterRaw = headers.get('retry-after') ?? headers.get('Retry-After');
+    } else if (headers && typeof headers === 'object') {
+      retryAfterRaw = headers['retry-after'] ?? headers['Retry-After'] ?? null;
+    }
+
+    if (typeof retryAfterRaw === 'string' && retryAfterRaw.trim().length > 0) {
+      const trimmed = retryAfterRaw.trim();
+      const seconds = Number(trimmed);
+      if (!Number.isNaN(seconds) && seconds >= 0) {
+        return Math.round(seconds * 1000);
+      }
+      const targetTime = Date.parse(trimmed);
+      if (!Number.isNaN(targetTime)) {
+        return Math.max(0, targetTime - Date.now());
+      }
+    }
+
+    // 2. Check Google RPC RetryInfo details (e.g. details[].retryDelay = "5s")
+    const details = err.details ?? err.errorDetails;
+    if (Array.isArray(details)) {
+      for (const item of details) {
+        if (item && typeof item.retryDelay === 'string') {
+          const match = item.retryDelay.trim().match(/^(\d+(?:\.\d+)?)s$/i);
+          if (match) {
+            return Math.round(parseFloat(match[1]) * 1000);
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Computes bounded exponential backoff with jitter, honoring Retry-After when present.
+   */
+  private computeRetryDelayMs(attempt: number, rawError?: unknown): number {
+    const exponentialDelay = Math.min(
+      this.maxRetryDelayMs,
+      this.initialRetryDelayMs * Math.pow(2, attempt - 1),
+    );
+    const jitter = 0.8 + Math.random() * 0.4;
+    const jitteredDelay = Math.round(exponentialDelay * jitter);
+    const retryAfterMs = this.extractRetryAfterMs(rawError);
+    if (retryAfterMs !== null && retryAfterMs > 0) {
+      return Math.max(jitteredDelay, Math.min(retryAfterMs, 15_000));
+    }
+    return jitteredDelay;
+  }
+
+  /**
+   * Emits a sanitized structured warning for transient retries and model failovers.
+   */
+  private logRetryOrFailover(
+    model: string,
+    attempt: number,
+    maxAttempts: number,
+    classified: GeminiEmbeddingError,
+    delayMs: number | null,
+    nextModel?: string,
+  ): void {
+    console.warn(
+      JSON.stringify({
+        level: 'warn',
+        event: nextModel ? 'GEMINI_MODEL_FAILOVER' : 'GEMINI_RETRY_ATTEMPT',
+        model,
+        attempt,
+        maxAttempts,
+        statusCode: classified.statusCode ?? null,
+        errorCode: classified.code,
+        ...(delayMs !== null ? { delayMs } : {}),
+        ...(nextModel ? { nextModel } : {}),
+        message: classified.message.slice(0, 200),
+      }),
+    );
   }
 
   /**
@@ -417,12 +515,8 @@ export class GeminiGenerationProvider implements LLMProvider {
 
           // If retryable and attempts remain, backoff and retry same model
           if (attempt < effectiveMaxRetries) {
-            const exponentialDelay = Math.min(
-              this.maxRetryDelayMs,
-              this.initialRetryDelayMs * Math.pow(2, attempt - 1),
-            );
-            const jitter = 0.8 + Math.random() * 0.4;
-            const delayMs = Math.round(exponentialDelay * jitter);
+            const delayMs = this.computeRetryDelayMs(attempt, err);
+            this.logRetryOrFailover(model, attempt, effectiveMaxRetries, classified, delayMs);
 
             // Cancellable retry delay (FINDING-3)
             await new Promise<void>((resolve) => {
@@ -439,6 +533,15 @@ export class GeminiGenerationProvider implements LLMProvider {
             if (options?.signal?.aborted) {
               throw new Error('CLIENT_ABORTED');
             }
+          } else if (hasMoreCandidates) {
+            this.logRetryOrFailover(
+              model,
+              attempt,
+              effectiveMaxRetries,
+              classified,
+              null,
+              candidates[cIdx + 1],
+            );
           }
         }
       }
@@ -604,12 +707,8 @@ export class GeminiGenerationProvider implements LLMProvider {
             }
 
             if (attempt < this.maxRetries) {
-              const exponentialDelay = Math.min(
-                this.maxRetryDelayMs,
-                this.initialRetryDelayMs * Math.pow(2, attempt - 1),
-              );
-              const jitter = 0.8 + Math.random() * 0.4;
-              const delayMs = Math.round(exponentialDelay * jitter);
+              const delayMs = this.computeRetryDelayMs(attempt, err);
+              this.logRetryOrFailover(model, attempt, this.maxRetries, classified, delayMs);
 
               // Cancellable retry delay (FINDING-3)
               await new Promise<void>((resolve) => {
@@ -627,6 +726,15 @@ export class GeminiGenerationProvider implements LLMProvider {
               if (controller.signal.aborted || options?.signal?.aborted) {
                 return;
               }
+            } else if (hasMoreCandidates) {
+              this.logRetryOrFailover(
+                model,
+                attempt,
+                this.maxRetries,
+                classified,
+                null,
+                candidates[cIdx + 1],
+              );
             }
           }
         }
@@ -822,8 +930,18 @@ export class GeminiGenerationProvider implements LLMProvider {
       );
     }
 
-    // 400 / Bad request
-    if (status === 400 || msg.includes('INVALID_ARGUMENT')) {
+    // 400 / Bad request or FAILED_PRECONDITION (e.g. location unsupported)
+    if (
+      status === 400 ||
+      msg.includes('INVALID_ARGUMENT') ||
+      msg.includes('FAILED_PRECONDITION')
+    ) {
+      if (msg.includes('FAILED_PRECONDITION') || msg.toLowerCase().includes('location is not supported')) {
+        return new GeminiInvalidRequestError(
+          `Gemini API precondition failed (non-retryable): ${msg.slice(0, 200)}`,
+          error,
+        );
+      }
       return new GeminiInvalidRequestError(
         `Gemini API rejected request with invalid argument: ${msg.slice(0, 200)}`,
         error,
