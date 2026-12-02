@@ -12,6 +12,7 @@
  * - POST /api/conversations/:sessionId/messages/stream (SSE stream response)
  */
 
+import { randomUUID } from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
 import {
   CreateConversationRequestSchema,
@@ -314,11 +315,17 @@ export class ConversationController {
         throw new AppError(403, 'FORBIDDEN', 'Access to conversation is forbidden');
       }
 
+      const requestId =
+        (typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()) ||
+        (req as { requestId?: string }).requestId ||
+        randomUUID();
+
       // Configure SSE response headers
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('X-Request-ID', requestId);
 
       res.write(': keep-alive\n\n');
 
@@ -326,12 +333,21 @@ export class ConversationController {
       let clientDisconnected = false;
 
       const onClose = () => {
-        clientDisconnected = true;
-        abortController.abort();
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+          abortController.abort();
+        }
       };
 
       req.on('close', onClose);
       res.on('close', onClose);
+
+      // Periodic SSE heartbeat every 15s to prevent idle proxy/CDN connection termination
+      const heartbeatInterval = setInterval(() => {
+        if (!clientDisconnected && !res.writableEnded) {
+          res.write(': heartbeat\n\n');
+        }
+      }, 15_000);
 
       try {
         const eventStream = ConversationRAGService.streamConversationMessage(
@@ -340,10 +356,11 @@ export class ConversationController {
           userId,
           parseResult.data,
           abortController.signal,
+          { requestId, preloadedSession: session },
         );
 
         for await (const event of eventStream) {
-          if (clientDisconnected || abortController.signal.aborted) break;
+          if (clientDisconnected || abortController.signal.aborted || res.writableEnded) break;
 
           const payload = JSON.stringify(event);
           res.write(`event: ${event.type}\ndata: ${payload}\n\n`);
@@ -353,6 +370,7 @@ export class ConversationController {
           }
         }
       } finally {
+        clearInterval(heartbeatInterval);
         req.off('close', onClose);
         res.off('close', onClose);
         if (!clientDisconnected && !res.writableEnded) {

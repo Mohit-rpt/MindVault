@@ -11,6 +11,7 @@ import { ChatTimeline } from './ChatTimeline';
 import { ChatComposer, type ChatSendOptions } from './ChatComposer';
 import { SourcePanel } from './SourcePanel';
 import { AlertCircle } from 'lucide-react';
+import { consumeSSEStream } from '../../lib/sse';
 
 export interface KnowledgeAssistantProps {
   workspaceId: string;
@@ -51,6 +52,14 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
   const [draftPrompt, setDraftPrompt] = useState<string>('');
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeStreamIdRef = useRef<number>(0);
+  const suppressNextLoadForSessionRef = useRef<string | null>(null);
+  const lastSendOptionsRef = useRef<ChatSendOptions>({
+    mode: 'hybrid',
+    topK: 5,
+    temperature: 0.2,
+    provider: 'gemini',
+  });
 
   // Load messages whenever activeSessionId changes
   const loadMessages = useCallback(
@@ -95,8 +104,22 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
     [workspaceId, accessToken],
   );
 
-  // Reload messages when activeSessionId changes
+  // Reload messages when activeSessionId changes externally and abort any stale stream
   useEffect(() => {
+    if (activeSessionId && suppressNextLoadForSessionRef.current === activeSessionId) {
+      suppressNextLoadForSessionRef.current = null;
+      return;
+    }
+
+    // Cancel any in-flight stream from a previous session
+    activeStreamIdRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsStreaming(false);
+    setStreamingAssistantId(undefined);
+
     if (activeSessionId) {
       loadMessages(activeSessionId);
     } else {
@@ -104,6 +127,17 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
       setSources([]);
     }
   }, [activeSessionId, loadMessages]);
+
+  // Abort in-flight stream on unmount
+  useEffect(() => {
+    return () => {
+      activeStreamIdRef.current += 1;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleCitationClick = (citationId: string) => {
     setShowSourcesPanel(true);
@@ -118,6 +152,7 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
   };
 
   const handleStop = () => {
+    activeStreamIdRef.current += 1;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -135,50 +170,23 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
 
   // Main streaming conversation dispatcher
   const handleSend = async (userQuery: string, options: ChatSendOptions) => {
+    if (isStreaming) return;
+
     setError(null);
     setHighlightedCitationId(null);
+    lastSendOptionsRef.current = options;
 
-    let currentSessionId = activeSessionId;
+    const streamId = ++activeStreamIdRef.current;
+    const isStaleStream = () => activeStreamIdRef.current !== streamId;
 
-    // 1. Create a session first if none is active
-    if (!currentSessionId) {
-      try {
-        const createRes = await fetch('/api/conversations', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-            'X-Workspace-ID': workspaceId,
-          },
-          body: JSON.stringify({
-            title: userQuery.trim().slice(0, 50) || 'New Conversation',
-          }),
-        });
-
-        if (!createRes.ok) {
-          const errData = await createRes.json().catch(() => ({}));
-          throw new Error(errData.error?.message || 'Failed to create conversation session.');
-        }
-
-        const createdJson = await createRes.json();
-        const newSession: ChatSessionDto = createdJson.data;
-        currentSessionId = newSession.id;
-        onSelectSession(currentSessionId);
-        await loadSessions();
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Could not initialize conversation.';
-        setError(msg);
-        return;
-      }
-    }
-
-    // 2. Optimistically append USER message and placeholder ASSISTANT message
+    // 1. Optimistically append USER message and placeholder ASSISTANT message immediately on submit
     const tempUserMessageId = `temp-user-${Date.now()}`;
     const tempAssistantMessageId = `temp-asst-${Date.now()}`;
+    const initialSessionId = activeSessionId || 'pending-session';
 
     const tempUserMessage: ChatMessageDto = {
       id: tempUserMessageId,
-      sessionId: currentSessionId,
+      sessionId: initialSessionId,
       workspaceId,
       role: 'USER',
       content: userQuery,
@@ -201,7 +209,7 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
 
     const tempAssistantMessage: ChatMessageDto = {
       id: tempAssistantMessageId,
-      sessionId: currentSessionId,
+      sessionId: initialSessionId,
       workspaceId,
       role: 'ASSISTANT',
       content: '',
@@ -210,6 +218,8 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
       citations: [],
       metadata: {
         provider: options.provider,
+        stage: 'preparing',
+        userQuery,
       },
       tokenEstimate: 0,
       createdAt: new Date().toISOString(),
@@ -220,15 +230,54 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
     setIsStreaming(true);
     setStreamingAssistantId(tempAssistantMessageId);
 
-    // 3. Initiate SSE connection
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    let currentSessionId = activeSessionId;
+    let realAssistantId = tempAssistantMessageId;
+    let realUserMessageId = tempUserMessageId;
+    let terminalHandled = false;
+
     try {
+      // 2. Create a session first if none is active (while optimistic UI is already visible)
+      if (!currentSessionId) {
+        const createRes = await fetch('/api/conversations', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            'X-Workspace-ID': workspaceId,
+          },
+          body: JSON.stringify({
+            title: userQuery.trim().slice(0, 50) || 'New Conversation',
+          }),
+          signal: controller.signal,
+        });
+
+        if (!createRes.ok) {
+          const errData = await createRes.json().catch(() => ({}));
+          throw new Error(errData.error?.message || 'Failed to create conversation session.');
+        }
+
+        const createdJson = await createRes.json();
+        const newSession: ChatSessionDto = createdJson.data;
+        currentSessionId = newSession.id;
+
+        if (isStaleStream()) return;
+
+        // Prevent useEffect(activeSessionId) from wiping optimistic messages via loadMessages()
+        suppressNextLoadForSessionRef.current = currentSessionId;
+        onSelectSession(currentSessionId);
+        void loadSessions();
+      }
+
+      // 3. Initiate SSE connection with request correlation ID
+      const clientRequestId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const response = await fetch(`/api/conversations/${currentSessionId}/messages/stream`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'X-Request-ID': clientRequestId,
           ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           'X-Workspace-ID': workspaceId,
         },
@@ -256,161 +305,154 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
         throw new Error('ReadableStream not supported by browser response.');
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
+      const updateAssistant = (updater: (m: ChatMessageDto) => ChatMessageDto) => {
+        if (isStaleStream()) return;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === realAssistantId || m.id === tempAssistantMessageId ? updater(m) : m,
+          ),
+        );
+      };
 
-      let realAssistantId = tempAssistantMessageId;
-      let realUserMessageId = tempUserMessageId;
+      const { receivedTerminalEvent } = await consumeSSEStream(response.body, {
+        signal: controller.signal,
+        inactivityTimeoutMs: 45_000,
+        onEvent: (eventType, data) => {
+          if (isStaleStream()) return;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+          switch (eventType) {
+            case 'start': {
+              realAssistantId = data.assistantMessageId || data.messageId || realAssistantId;
+              realUserMessageId = data.userMessageId || realUserMessageId;
+              setStreamingAssistantId(realAssistantId);
 
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split('\n\n');
-        buffer = events.pop() || '';
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (m.id === tempUserMessageId) {
+                    return { ...m, id: realUserMessageId, sessionId: currentSessionId! };
+                  }
+                  if (m.id === tempAssistantMessageId) {
+                    return {
+                      ...m,
+                      id: realAssistantId,
+                      sessionId: currentSessionId!,
+                      metadata: { ...(m.metadata || {}), stage: 'searching' },
+                    };
+                  }
+                  return m;
+                }),
+              );
+              break;
+            }
 
-        for (const rawEvent of events) {
-          const lines = rawEvent.split('\n');
-          let eventType = '';
-          let dataStr = '';
+            case 'retrieval_complete': {
+              updateAssistant((m) => ({
+                ...m,
+                metadata: { ...(m.metadata || {}), stage: 'generating' },
+              }));
+              break;
+            }
 
-          for (const line of lines) {
-            if (line.startsWith('event: ')) {
-              eventType = line.replace('event: ', '').trim();
-            } else if (line.startsWith('data: ')) {
-              dataStr = line.replace('data: ', '').trim();
+            case 'sources': {
+              const retrievedSources: ContextSourceItem[] = data.sources || [];
+              setSources(retrievedSources);
+              updateAssistant((m) => ({
+                ...m,
+                citations: retrievedSources,
+                metadata: { ...(m.metadata || {}), stage: 'generating' },
+              }));
+              break;
+            }
+
+            case 'token': {
+              const textChunk = data.text || '';
+              if (!textChunk) break;
+              updateAssistant((m) => ({
+                ...m,
+                content: m.content + textChunk,
+              }));
+              break;
+            }
+
+            case 'validation': {
+              const grounding: GroundingValidationResult = data.grounding;
+              updateAssistant((m) => ({
+                ...m,
+                metadata: {
+                  ...(m.metadata || {}),
+                  grounding,
+                },
+              }));
+              break;
+            }
+
+            case 'done': {
+              if (terminalHandled) break;
+              terminalHandled = true;
+              updateAssistant((m) => ({
+                ...m,
+                ...(data.message ? data.message : {}),
+                status: 'COMPLETED',
+                metadata: {
+                  ...(m.metadata || {}),
+                  ...(data.message?.metadata || {}),
+                  stage: undefined,
+                },
+                citations: data.citations || data.message?.citations || m.citations,
+                tokenEstimate:
+                  data.totalTokens || data.message?.tokenEstimate || m.tokenEstimate,
+                completedAt: new Date().toISOString(),
+              }));
+              void loadSessions();
+              break;
+            }
+
+            case 'error': {
+              if (terminalHandled) break;
+              terminalHandled = true;
+              setError(data.message || 'Generation error');
+              updateAssistant((m) => ({
+                ...m,
+                status: 'FAILED',
+                metadata: { ...(m.metadata || {}), stage: undefined },
+              }));
+              break;
             }
           }
+        },
+      });
 
-          if (!dataStr) continue;
-
-          try {
-            const data = JSON.parse(dataStr);
-
-            switch (eventType) {
-              case 'start': {
-                realAssistantId = data.assistantMessageId || data.messageId || realAssistantId;
-                realUserMessageId = data.userMessageId || realUserMessageId;
-                setStreamingAssistantId(realAssistantId);
-
-                setMessages((prev) =>
-                  prev.map((m) => {
-                    if (m.id === tempUserMessageId) {
-                      return { ...m, id: realUserMessageId };
-                    }
-                    if (m.id === tempAssistantMessageId) {
-                      return { ...m, id: realAssistantId };
-                    }
-                    return m;
-                  }),
-                );
-                break;
-              }
-
-              case 'sources': {
-                const retrievedSources: ContextSourceItem[] = data.sources || [];
-                setSources(retrievedSources);
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === realAssistantId || m.id === tempAssistantMessageId
-                      ? { ...m, citations: retrievedSources }
-                      : m,
-                  ),
-                );
-                break;
-              }
-
-              case 'token': {
-                const textChunk = data.text || '';
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === realAssistantId || m.id === tempAssistantMessageId
-                      ? { ...m, content: m.content + textChunk }
-                      : m,
-                  ),
-                );
-                break;
-              }
-
-              case 'validation': {
-                const grounding: GroundingValidationResult = data.grounding;
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === realAssistantId || m.id === tempAssistantMessageId
-                      ? {
-                          ...m,
-                          metadata: {
-                            ...(m.metadata || {}),
-                            grounding,
-                          },
-                        }
-                      : m,
-                  ),
-                );
-                break;
-              }
-
-              case 'done': {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === realAssistantId || m.id === tempAssistantMessageId
-                      ? {
-                          ...m,
-                          ...(data.message ? data.message : {}),
-                          status: 'COMPLETED',
-                          metadata: {
-                            ...(m.metadata || {}),
-                            ...(data.message?.metadata || {}),
-                          },
-                          citations: data.citations || data.message?.citations || m.citations,
-                          tokenEstimate:
-                            data.totalTokens || data.message?.tokenEstimate || m.tokenEstimate,
-                          completedAt: new Date().toISOString(),
-                        }
-                      : m,
-                  ),
-                );
-                loadSessions();
-                break;
-              }
-
-              case 'error': {
-                setError(data.message || 'Generation error');
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === realAssistantId || m.id === tempAssistantMessageId
-                      ? { ...m, status: 'FAILED' }
-                      : m,
-                  ),
-                );
-                break;
-              }
-            }
-          } catch {
-            // Partial JSON ignored
-          }
-        }
+      // Safe fallback if stream closed without emitting 'done' or 'error'
+      if (!isStaleStream() && !controller.signal.aborted && !terminalHandled && !receivedTerminalEvent) {
+        terminalHandled = true;
+        setError('Connection ended before response completed. Please retry or continue.');
+        updateAssistant((m) => ({
+          ...m,
+          status: 'FAILED',
+          metadata: { ...(m.metadata || {}), stage: undefined },
+        }));
       }
     } catch (err: unknown) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
-      if (!isAbort) {
+      if (!isAbort && !isStaleStream() && !terminalHandled) {
+        terminalHandled = true;
         const errorMsg =
           err instanceof Error ? err.message : 'Failed to generate answer from knowledge base.';
         setError(errorMsg);
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === tempAssistantMessageId || m.status === 'STREAMING'
-              ? { ...m, status: 'FAILED' }
+            m.id === realAssistantId || m.id === tempAssistantMessageId || m.status === 'STREAMING'
+              ? { ...m, status: 'FAILED', metadata: { ...(m.metadata || {}), stage: undefined } }
               : m,
           ),
         );
       }
     } finally {
-      setIsStreaming(false);
-      setStreamingAssistantId(undefined);
-      abortControllerRef.current = null;
+      if (!isStaleStream()) {
+        setIsStreaming(false);
+        setStreamingAssistantId(undefined);
+        abortControllerRef.current = null;
+      }
     }
   };
 
@@ -458,14 +500,7 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
             isStreaming={isStreaming}
             streamingAssistantId={streamingAssistantId}
             onCitationClick={handleCitationClick}
-            onRetry={(content) =>
-              handleSend(content, {
-                mode: 'hybrid',
-                topK: 5,
-                temperature: 0.2,
-                provider: 'gemini',
-              })
-            }
+            onRetry={(content) => handleSend(content, lastSendOptionsRef.current)}
             onSelectPrompt={(prompt) => {
               handleSend(prompt, {
                 mode: 'hybrid',

@@ -13,6 +13,7 @@
  * 9. Fail-Safe Disconnection & Error Cleanup (No orphaned STREAMING records)
  */
 
+import { randomUUID } from 'crypto';
 import { ConversationRepository } from '../repositories/conversation.repository.js';
 import { QueryContextService } from './query-context.service.js';
 import { SummaryService } from './summary.service.js';
@@ -31,6 +32,7 @@ import type {
   ConversationStreamEvent,
   SearchContextDto,
   ChatMessageDto,
+  ChatSessionDto,
 } from '@mindvault/shared';
 
 export class ConversationRAGService {
@@ -43,14 +45,19 @@ export class ConversationRAGService {
     userId: string,
     request: SendConversationMessageRequest,
     abortSignal?: AbortSignal,
+    options?: { requestId?: string; preloadedSession?: ChatSessionDto },
   ): AsyncIterable<ConversationStreamEvent> {
     const totalStart = performance.now();
+    const requestId = options?.requestId || randomUUID();
 
-    // 1. Verify session exists and belongs to workspace and user
-    const session = await ConversationRepository.findSessionById(sessionId, workspaceId);
+    // 1. Verify session exists and belongs to workspace and user (reuse preloaded session if available)
+    const session =
+      options?.preloadedSession ??
+      (await ConversationRepository.findSessionById(sessionId, workspaceId));
     if (!session) {
       yield {
         type: 'error',
+        requestId,
         code: 'NOT_FOUND',
         message: 'Chat session not found or access denied',
       };
@@ -60,13 +67,14 @@ export class ConversationRAGService {
     if (session.userId !== userId) {
       yield {
         type: 'error',
+        requestId,
         code: 'FORBIDDEN',
         message: 'Access to this conversation is unauthorized',
       };
       return;
     }
 
-    // 2. Persist the incoming USER message immediately
+    // 2. Persist incoming USER message and pending ASSISTANT message
     const userMessage = await ConversationRepository.createMessage({
       sessionId,
       workspaceId,
@@ -85,7 +93,6 @@ export class ConversationRAGService {
         : {},
     });
 
-    // 3. Create a pending ASSISTANT message in database
     const assistantMessage = await ConversationRepository.createMessage({
       sessionId,
       workspaceId,
@@ -94,9 +101,10 @@ export class ConversationRAGService {
       status: 'STREAMING',
     });
 
-    // Emit initial lifecycle events
+    // Emit initial lifecycle events immediately
     yield {
       type: 'start',
+      requestId,
       sessionId,
       userMessageId: userMessage.id,
       assistantMessageId: assistantMessage.id,
@@ -120,13 +128,26 @@ export class ConversationRAGService {
         }
       | undefined;
 
+    let historyLoadMs = 0;
+    let contextualizationMs = 0;
+    let retrievalMs = 0;
+    let ttftMs: number | null = null;
+    let streamingDurationMs = 0;
+    let persistenceMs = 0;
+    let activeProviderName: string | undefined;
+    let activeModelName: string | undefined;
+    let activeRetrievalMode: string = request.retrieval?.mode || 'hybrid';
+    let retrievalTimings: Record<string, number | undefined> | undefined;
+
     try {
       // 4. Fetch bounded recent history for context (excluding the current turn)
+      const historyStart = performance.now();
       const recentHistory: ChatMessageDto[] = await ConversationRepository.getRecentContextMessages(
         sessionId,
         workspaceId,
         6,
       );
+      historyLoadMs = Math.round((performance.now() - historyStart) * 100) / 100;
 
       // Exclude the current user message from history array to avoid duplicate turn
       const historyContext = recentHistory.filter((m) => m.id !== userMessage.id);
@@ -141,9 +162,9 @@ export class ConversationRAGService {
         request.content,
         historyContext,
         session.summary,
-        { useLLM: true },
+        { useLLM: false },
       );
-      const contextualizationMs = Math.round((performance.now() - ctxStart) * 100) / 100;
+      contextualizationMs = Math.round((performance.now() - ctxStart) * 100) / 100;
 
       if (abortSignal?.aborted) {
         throw new Error('CLIENT_ABORTED');
@@ -166,7 +187,12 @@ export class ConversationRAGService {
         },
         abortSignal,
       );
-      const retrievalMs = Math.round((performance.now() - retrievalStart) * 100) / 100;
+      retrievalMs = Math.round((performance.now() - retrievalStart) * 100) / 100;
+      activeRetrievalMode = retrievalResponse.mode;
+      retrievalTimings = retrievalResponse.metadata?.timings as unknown as Record<
+        string,
+        number | undefined
+      >;
 
       const context: SearchContextDto = retrievalResponse.context || {
         content: '',
@@ -204,9 +230,12 @@ export class ConversationRAGService {
         summary: session.summary,
       });
 
-      // 9. Stream tokens from LLM Provider (dynamically selected: 'gemini' | 'ollama')
+      // 9. Stream tokens from LLM Provider (dynamically selected: 'gemini' | 'mock')
       const provider = LLMProviderFactory.getProvider(request.provider);
+      activeProviderName = provider.providerName;
+      activeModelName = provider.modelName;
       const genStart = performance.now();
+      let firstTokenPerfAt: number | null = null;
 
       // Targeted token capacity allocation: ensure summary requests have sufficient output capacity
       // for reasoning thoughts + comprehensive multi-source synthesis, while keeping normal budget for standard chat
@@ -238,6 +267,10 @@ export class ConversationRAGService {
         }
 
         if (chunk.text) {
+          if (firstTokenPerfAt === null) {
+            firstTokenPerfAt = performance.now();
+            ttftMs = Math.round((firstTokenPerfAt - genStart) * 100) / 100;
+          }
           accumulatedText += chunk.text;
           yield { type: 'token', text: chunk.text };
         }
@@ -247,6 +280,10 @@ export class ConversationRAGService {
         throw new Error('CLIENT_ABORTED');
       }
 
+      if (firstTokenPerfAt !== null) {
+        streamingDurationMs = Math.round((performance.now() - firstTokenPerfAt) * 100) / 100;
+      }
+
       // FINDING-5: Prevent empty assistant messages from becoming successful COMPLETED responses
       if (accumulatedText.trim().length === 0) {
         // Structured, user-safe diagnostic log (NO prompts, NO private document content)
@@ -254,6 +291,7 @@ export class ConversationRAGService {
           JSON.stringify({
             level: 'warn',
             event: 'GENERATION_FAILURE',
+            requestId,
             provider: provider.providerName,
             model: provider.modelName,
             finishReason: terminalFinishReason ?? 'UNKNOWN',
@@ -281,8 +319,15 @@ export class ConversationRAGService {
       const grounding = GroundingService.evaluateGrounding(accumulatedText, context.sources);
       yield { type: 'validation', grounding };
 
-      // 11. Finalize and persist completed assistant message
-      completedAssistantMessage = await ConversationRepository.updateMessage(
+      // 11. Finalize and persist completed assistant message (and auto-title concurrently if needed)
+      const persistStart = performance.now();
+      const shouldAutoTitle =
+        session.messageCount <= 1 || session.title === 'New Conversation';
+      const generatedTitle = shouldAutoTitle
+        ? request.content.slice(0, 40).replace(/[?.\n]/g, '').trim()
+        : '';
+
+      const updateMessagePromise = ConversationRepository.updateMessage(
         assistantMessage.id,
         sessionId,
         {
@@ -305,7 +350,11 @@ export class ConversationRAGService {
               ? { graphRelationsCount: context.graphRelations.length }
               : {}),
             timings: {
+              historyLoadMs,
+              contextualizationMs,
               retrievalMs,
+              ttftMs,
+              streamingDurationMs,
               generationDurationMs,
               totalMs: Math.round((performance.now() - totalStart) * 100) / 100,
             },
@@ -315,28 +364,64 @@ export class ConversationRAGService {
         },
       );
 
-      // Auto-update conversation title if it's the first turn and titled "New Conversation"
-      if (session.messageCount <= 1 || session.title === 'New Conversation') {
-        const generatedTitle = request.content
-          .slice(0, 40)
-          .replace(/[?.\n]/g, '')
-          .trim();
-        if (generatedTitle.length > 2) {
-          await ConversationRepository.updateSession(sessionId, workspaceId, {
-            title: generatedTitle,
-          }).catch(() => {});
-        }
-      }
+      const updateTitlePromise =
+        shouldAutoTitle && generatedTitle.length > 2
+          ? ConversationRepository.updateSession(sessionId, workspaceId, {
+              title: generatedTitle,
+            }).catch(() => {})
+          : Promise.resolve();
+
+      [completedAssistantMessage] = await Promise.all([
+        updateMessagePromise,
+        updateTitlePromise,
+      ]);
+      persistenceMs = Math.round((performance.now() - persistStart) * 100) / 100;
 
       const totalMs = Math.round((performance.now() - totalStart) * 100) / 100;
 
+      console.info(
+        JSON.stringify({
+          level: 'info',
+          event: 'GENERATION_PERF',
+          requestId,
+          sessionId,
+          assistantMessageId: assistantMessage.id,
+          provider: activeProviderName,
+          model: activeModelName,
+          retrievalMode: activeRetrievalMode,
+          contextualizationStrategy: queryContext.strategy,
+          status: 'COMPLETED',
+          timings: {
+            historyLoadMs,
+            contextualizationMs,
+            retrievalMs,
+            embeddingMs: retrievalTimings?.embeddingGenerationMs,
+            semanticSearchMs: retrievalTimings?.semanticSearchMs,
+            keywordSearchMs: retrievalTimings?.keywordSearchMs,
+            graphSearchMs: retrievalTimings?.graphSearchMs,
+            fusionMs: retrievalTimings?.fusionMs,
+            contextAssemblyMs: retrievalTimings?.contextAssemblyMs,
+            ttftMs,
+            streamingDurationMs,
+            generationDurationMs,
+            persistenceMs,
+            totalMs,
+          },
+          outputTokens: terminalUsageMetadata?.candidatesTokenCount,
+          thoughtsTokenCount: terminalUsageMetadata?.thoughtsTokenCount,
+          finishReason: terminalFinishReason ?? 'stop',
+        }),
+      );
+
       yield {
         type: 'done',
+        requestId,
         message: completedAssistantMessage,
         finishReason: terminalFinishReason ?? 'stop',
         metadata: {
           totalMs,
           generationDurationMs,
+          ttftMs,
         },
       };
 
@@ -361,6 +446,7 @@ export class ConversationRAGService {
       const usageMetadata = (err as any)?.usageMetadata ?? terminalUsageMetadata;
 
       // Ensure assistant message is NEVER left as STREAMING
+      const persistStart = performance.now();
       await ConversationRepository.updateMessage(assistantMessage.id, sessionId, {
         content: accumulatedText.length > 0 ? accumulatedText : errorMessage,
         status,
@@ -377,9 +463,35 @@ export class ConversationRAGService {
           dbErr,
         );
       });
+      persistenceMs = Math.round((performance.now() - persistStart) * 100) / 100;
+
+      console.info(
+        JSON.stringify({
+          level: isAbort ? 'info' : 'warn',
+          event: 'GENERATION_PERF',
+          requestId,
+          sessionId,
+          assistantMessageId: assistantMessage.id,
+          provider: activeProviderName,
+          model: activeModelName,
+          retrievalMode: activeRetrievalMode,
+          status,
+          timings: {
+            historyLoadMs,
+            contextualizationMs,
+            retrievalMs,
+            ttftMs,
+            streamingDurationMs,
+            persistenceMs,
+            totalMs: Math.round((performance.now() - totalStart) * 100) / 100,
+          },
+          finishReason: finishReason ?? (isAbort ? 'cancelled' : 'error'),
+        }),
+      );
 
       yield {
         type: 'error',
+        requestId,
         code: isAbort ? 'CLIENT_ABORTED' : 'GENERATION_ERROR',
         message: errorMessage,
       };

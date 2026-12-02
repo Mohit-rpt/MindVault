@@ -23,10 +23,10 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  // Auto-scroll on new messages or streaming token updates
+  // Auto-scroll on new messages or streaming token updates (instant during streaming to avoid jank)
   useEffect(() => {
     if (bottomRef.current) {
-      bottomRef.current.scrollIntoView({ behavior: 'smooth' });
+      bottomRef.current.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth' });
     }
   }, [messages, isStreaming]);
 

@@ -327,7 +327,8 @@ export class GeminiGenerationProvider implements LLMProvider {
         throw new Error('CLIENT_ABORTED');
       }
 
-      for (let attempt = 1; attempt <= this.maxRetries; attempt++) {
+      const effectiveMaxRetries = Math.max(1, options?.maxRetries ?? this.maxRetries);
+      for (let attempt = 1; attempt <= effectiveMaxRetries; attempt++) {
         if (options?.signal?.aborted) {
           throw new Error('CLIENT_ABORTED');
         }
@@ -415,7 +416,7 @@ export class GeminiGenerationProvider implements LLMProvider {
           }
 
           // If retryable and attempts remain, backoff and retry same model
-          if (attempt < this.maxRetries) {
+          if (attempt < effectiveMaxRetries) {
             const exponentialDelay = Math.min(
               this.maxRetryDelayMs,
               this.initialRetryDelayMs * Math.pow(2, attempt - 1),

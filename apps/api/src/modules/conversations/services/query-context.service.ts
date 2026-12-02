@@ -98,7 +98,7 @@ export class QueryContextService {
     // 5. Try Graph Focus Entity Resolution first
     const entityResolution = EntityContextService.resolvePronounsAndEllipsis(trimmed, entityState);
 
-    // 6. Optional LLM Contextualization if configured and available
+    // 6. Optional LLM Contextualization when explicitly requested by caller
     if (options?.useLLM) {
       try {
         const llmResult = await this.rewriteWithLLM(trimmed, history, summary);
@@ -340,7 +340,8 @@ Standalone Query:`;
     const res = await provider.generate(prompt, {
       temperature: 0.0,
       maxTokens: 60,
-      timeoutMs: 1500,
+      timeoutMs: 1200,
+      maxRetries: 1,
     });
 
     const candidate = res.text

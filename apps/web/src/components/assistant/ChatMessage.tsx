@@ -132,9 +132,24 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
 
               {/* Assistant Rich Markdown Content */}
               <div className="relative">
-                <MarkdownRenderer content={message.content} onCitationClick={onCitationClick} />
-                {isStreaming && (
-                  <span className="inline-block w-1.5 h-4 bg-theme-accent ml-1 animate-pulse align-middle rounded-sm" />
+                {isStreaming && !message.content ? (
+                  <div className="flex items-center gap-2 py-1 text-xs text-theme-text-muted">
+                    <span className="inline-block w-1.5 h-1.5 rounded-full bg-theme-accent animate-pulse" />
+                    <span>
+                      {message.metadata?.stage === 'preparing'
+                        ? 'Preparing your question...'
+                        : message.metadata?.stage === 'searching'
+                          ? 'Searching your knowledge...'
+                          : 'Generating answer...'}
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <MarkdownRenderer content={message.content} onCitationClick={onCitationClick} />
+                    {isStreaming && (
+                      <span className="inline-block w-1.5 h-4 bg-theme-accent ml-1 animate-pulse align-middle rounded-sm" />
+                    )}
+                  </>
                 )}
               </div>
 
@@ -154,7 +169,9 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                   </div>
                   {onRetry && (
                     <button
-                      onClick={() => onRetry(message.content)}
+                      onClick={() =>
+                        onRetry((message.metadata?.userQuery as string) || message.content)
+                      }
                       className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline"
                     >
                       Retry

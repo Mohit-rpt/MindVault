@@ -219,35 +219,41 @@ export class RetrievalService {
     } else if (mode === 'hybrid') {
       keywordUsed = true;
       const kwSearchStart = performance.now();
-      keywordResults = await dbService.searchKeywordChunks(
-        workspaceId,
-        processedQuery.keywordQuery,
-        filterOptions,
-      );
-      timings.keywordSearchMs = Math.round((performance.now() - kwSearchStart) * 100) / 100;
+      const hasVector = Boolean(queryVector && queryVector.length > 0);
+      const semSearchStart = performance.now();
 
-      if (queryVector && queryVector.length > 0) {
-        semanticUsed = true;
-        const semSearchStart = performance.now();
-        try {
-          semanticResults = await dbService.searchVectorChunks(
-            workspaceId,
-            queryVector,
-            vectorFilterOptions,
-          );
-        } catch (vecErr: unknown) {
-          // Fail-soft degradation: if database vector search fails in hybrid mode, log and degrade to keyword search
-          const errMsg = vecErr instanceof Error ? vecErr.message : String(vecErr);
-          console.warn(
-            `[WARN] [RETRIEVAL_HYBRID] Database vector search failed in hybrid mode: ${errMsg}. Degrading to keyword-only search.`,
-          );
-          semanticResults = [];
-          semanticUsed = false;
-        }
-        timings.semanticSearchMs = Math.round((performance.now() - semSearchStart) * 100) / 100;
-      } else {
+      const kwPromise = dbService
+        .searchKeywordChunks(workspaceId, processedQuery.keywordQuery, filterOptions)
+        .then((res) => {
+          timings.keywordSearchMs = Math.round((performance.now() - kwSearchStart) * 100) / 100;
+          return res;
+        });
+
+      const semPromise = hasVector
+        ? dbService
+            .searchVectorChunks(workspaceId, queryVector!, vectorFilterOptions)
+            .then((res) => {
+              semanticUsed = true;
+              timings.semanticSearchMs =
+                Math.round((performance.now() - semSearchStart) * 100) / 100;
+              return res;
+            })
+            .catch((vecErr: unknown) => {
+              // Fail-soft degradation: if database vector search fails in hybrid mode, log and degrade to keyword search
+              const errMsg = vecErr instanceof Error ? vecErr.message : String(vecErr);
+              console.warn(
+                `[WARN] [RETRIEVAL_HYBRID] Database vector search failed in hybrid mode: ${errMsg}. Degrading to keyword-only search.`,
+              );
+              semanticUsed = false;
+              timings.semanticSearchMs =
+                Math.round((performance.now() - semSearchStart) * 100) / 100;
+              return [] as SearchChunkResult[];
+            })
+        : Promise.resolve([] as SearchChunkResult[]);
+
+      [keywordResults, semanticResults] = await Promise.all([kwPromise, semPromise]);
+      if (!hasVector) {
         semanticUsed = false;
-        semanticResults = [];
       }
     } else if (mode === 'semantic') {
       semanticUsed = true;

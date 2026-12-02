@@ -615,6 +615,7 @@ export interface LLMGenerateOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  maxRetries?: number;
   systemPrompt?: string;
   stopSequences?: string[];
   thinkingConfig?: {
@@ -780,6 +781,7 @@ export type SendConversationMessageRequestInput = z.input<
 export type ConversationStreamEvent =
   | {
       type: 'start';
+      requestId?: string;
       sessionId: string;
       userMessageId: string;
       assistantMessageId: string;
@@ -802,11 +804,12 @@ export type ConversationStreamEvent =
   | { type: 'validation'; grounding: GroundingValidationResult }
   | {
       type: 'done';
+      requestId?: string;
       message: ChatMessageDto;
       finishReason: string;
       metadata?: Record<string, unknown>;
     }
-  | { type: 'error'; message: string; code?: string };
+  | { type: 'error'; requestId?: string; message: string; code?: string };
 
 // ---------------------------------------------------------------------------
 // Phase 6.7: Conversational Graph Context & Focus Entities
