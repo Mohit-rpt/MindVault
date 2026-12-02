@@ -1,7 +1,7 @@
 /**
  * MindVault — Cloudflare Pages API Reverse Proxy Function
  *
- * Edge route: /api/* -> https://mindvault-api-7xqh.onrender.com/api/*
+ * Edge route: /api/* -> https://mindvault-api-ohio.onrender.com/api/*
  *
  * Features & Operational Guarantees:
  * 1. Single-Origin Architecture:
@@ -44,7 +44,7 @@ type PagesFunction<
   Data extends Record<string, unknown> = Record<string, unknown>,
 > = (context: EventContext<Env, Params, Data>) => Response | Promise<Response>;
 
-const DEFAULT_BACKEND_URL = 'https://mindvault-api-7xqh.onrender.com';
+const DEFAULT_BACKEND_URL = 'https://mindvault-api-ohio.onrender.com';
 
 export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env } = context;
