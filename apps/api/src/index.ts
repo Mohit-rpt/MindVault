@@ -5,6 +5,7 @@ import { ConversationRepository } from './modules/conversations/repositories/con
 import { documentQueue } from './modules/document/document.queue.js';
 import { graphExtractionQueue } from './modules/graph/queue/graph-extraction.queue.js';
 import { closeApiRedisClient } from './lib/redis.js';
+import { logStartupOutboundNetworkDiagnostics } from './lib/network-diagnostics.js';
 
 const app = createApp();
 
@@ -16,6 +17,8 @@ const server = app.listen(env.PORT, () => {
   console.log(`⚙️ Environment: ${env.NODE_ENV}`);
   console.log(`🔌 Database: ${dbInfo.host}:${dbInfo.port}/${dbInfo.database} (${dbInfo.isLocal ? 'local Docker' : 'remote'})`);
   console.log(`📦 Redis: ${redisInfo.host}:${redisInfo.port} (${redisInfo.isTls ? 'TLS' : 'plain'})`);
+
+  void logStartupOutboundNetworkDiagnostics();
 
   // Reconcile any orphaned messages left in STREAMING or PENDING status from an earlier process crash
   ConversationRepository.reconcileOrphanedMessages()

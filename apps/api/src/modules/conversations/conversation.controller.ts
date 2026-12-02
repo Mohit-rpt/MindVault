@@ -365,7 +365,23 @@ export class ConversationController {
           const payload = JSON.stringify(event);
           res.write(`event: ${event.type}\ndata: ${payload}\n\n`);
 
-          if (event.type === 'done' || event.type === 'error') {
+          if (event.type === 'error') {
+            console.warn(
+              JSON.stringify({
+                level: 'warn',
+                event: 'SSE_STREAM_AI_FAILURE',
+                requestId,
+                sessionId,
+                httpTransportStatus: 200,
+                aiSuccess: false,
+                errorCode: event.code,
+                message: event.message.slice(0, 250),
+              }),
+            );
+            break;
+          }
+
+          if (event.type === 'done') {
             break;
           }
         }

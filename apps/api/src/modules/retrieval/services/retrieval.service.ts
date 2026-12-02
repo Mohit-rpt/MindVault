@@ -95,8 +95,24 @@ export class RetrievalService {
         if (mode === 'hybrid') {
           // Fail-soft degradation for hybrid mode:
           // If query vector generation fails (e.g. provider unavailable/timeout), degrade gracefully to keyword-only search
+          const providerErrorCode = (embErr as { code?: string })?.code ?? 'EMBEDDING_ERROR';
+          const providerStatusCode = (embErr as { statusCode?: number })?.statusCode ?? null;
+          const isRetryable = (embErr as { isRetryable?: boolean })?.isRetryable ?? null;
           console.warn(
             `[WARN] [RETRIEVAL_HYBRID] Query embedding generation failed in hybrid mode: ${errMsg}. Degrading to keyword-only search.`,
+          );
+          console.warn(
+            JSON.stringify({
+              level: 'warn',
+              event: 'RETRIEVAL_DEGRADED',
+              mode: 'hybrid',
+              degradedTo: 'keyword-only',
+              reason: 'EMBEDDING_PROVIDER_REJECTED',
+              providerErrorCode,
+              providerStatusCode,
+              isRetryable,
+              message: errMsg.slice(0, 250),
+            }),
           );
           queryVector = undefined;
           queryEmbeddingModel = undefined;

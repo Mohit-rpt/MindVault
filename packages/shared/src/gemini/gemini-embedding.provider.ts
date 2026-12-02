@@ -560,8 +560,21 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
       );
     }
 
-    // 400 / Bad request
-    if (status === 400 || msg.includes('INVALID_ARGUMENT')) {
+    // 400 / Bad request or FAILED_PRECONDITION (e.g. location unsupported)
+    if (
+      status === 400 ||
+      msg.includes('INVALID_ARGUMENT') ||
+      msg.includes('FAILED_PRECONDITION')
+    ) {
+      if (
+        msg.includes('FAILED_PRECONDITION') ||
+        msg.toLowerCase().includes('location is not supported')
+      ) {
+        return new GeminiInvalidRequestError(
+          `Gemini API precondition failed (non-retryable): ${msg.slice(0, 200)}`,
+          error,
+        );
+      }
       return new GeminiInvalidRequestError(
         `Gemini API rejected request with invalid argument: ${msg.slice(0, 200)}`,
         error,

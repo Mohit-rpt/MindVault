@@ -465,6 +465,11 @@ export class ConversationRAGService {
       });
       persistenceMs = Math.round((performance.now() - persistStart) * 100) / 100;
 
+      const providerErrorCode =
+        (err as { code?: string })?.code ?? (isAbort ? 'CLIENT_ABORTED' : 'GENERATION_ERROR');
+      const providerStatusCode = (err as { statusCode?: number })?.statusCode ?? null;
+      const isRetryable = (err as { isRetryable?: boolean })?.isRetryable ?? null;
+
       console.info(
         JSON.stringify({
           level: isAbort ? 'info' : 'warn',
@@ -476,6 +481,11 @@ export class ConversationRAGService {
           model: activeModelName,
           retrievalMode: activeRetrievalMode,
           status,
+          aiSuccess: false,
+          errorCode: providerErrorCode,
+          providerStatusCode,
+          isRetryable,
+          errorMessage: errorMessage.slice(0, 250),
           timings: {
             historyLoadMs,
             contextualizationMs,
