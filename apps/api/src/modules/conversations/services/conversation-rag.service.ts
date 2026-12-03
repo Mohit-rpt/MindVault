@@ -321,8 +321,7 @@ export class ConversationRAGService {
 
       // 11. Finalize and persist completed assistant message (and auto-title concurrently if needed)
       const persistStart = performance.now();
-      const shouldAutoTitle =
-        session.messageCount <= 1 || session.title === 'New Conversation';
+      const shouldAutoTitle = session.title === 'New Conversation';
       const generatedTitle = shouldAutoTitle
         ? request.content.slice(0, 40).replace(/[?.\n]/g, '').trim()
         : '';

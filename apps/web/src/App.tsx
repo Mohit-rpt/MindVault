@@ -69,6 +69,29 @@ const MainApp: React.FC = () => {
   const [sessions, setSessions] = useState<ChatSessionDto[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [isLoadingSessions, setIsLoadingSessions] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+
+  const persistSelectedSession = useCallback(
+    (workspaceId: string | undefined, sessionId: string | null) => {
+      if (typeof window === 'undefined') return;
+      if (workspaceId) {
+        const key = `mindvault_active_session_${workspaceId}`;
+        if (sessionId) {
+          localStorage.setItem(key, sessionId);
+        } else {
+          localStorage.removeItem(key);
+        }
+      }
+      const url = new URL(window.location.href);
+      if (sessionId) {
+        url.searchParams.set('session', sessionId);
+      } else {
+        url.searchParams.delete('session');
+      }
+      window.history.replaceState(null, '', `${url.pathname}${url.search}`);
+    },
+    [],
+  );
 
   // Toggle collapse and persist
   const handleToggleSidebarCollapse = () => {
@@ -83,9 +106,10 @@ const MainApp: React.FC = () => {
   const loadSessions = useCallback(async () => {
     if (!activeWorkspace || !accessToken) return;
     setIsLoadingSessions(true);
+    setSessionsError(null);
 
     try {
-      const res = await fetch('/api/conversations?limit=50', {
+      const res = await fetch('/api/conversations?limit=50&status=ACTIVE', {
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'X-Workspace-ID': activeWorkspace.id,
@@ -93,25 +117,43 @@ const MainApp: React.FC = () => {
       });
 
       if (res.ok) {
-        const json: ApiResponse<{ items: ChatSessionDto[]; total: number }> = await res.json();
+        const json: ApiResponse<ChatSessionDto[] | { items: ChatSessionDto[]; total: number }> =
+          await res.json();
         if (json.success && json.data) {
-          setSessions(json.data.items || []);
+          const loaded = Array.isArray(json.data) ? json.data : json.data.items || [];
+          setSessions(loaded);
+
+          // Clear stale selected session if it no longer exists in this workspace
+          setActiveSessionId((prev) => {
+            if (prev && !loaded.some((s) => s.id === prev)) {
+              persistSelectedSession(activeWorkspace.id, null);
+              return null;
+            }
+            return prev;
+          });
         }
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setSessionsError(errData.error?.message || 'Failed to load conversations.');
       }
     } catch (err) {
       console.error('Failed to load conversations:', err);
+      setSessionsError('Network error while loading conversations.');
     } finally {
       setIsLoadingSessions(false);
     }
-  }, [activeWorkspace, accessToken]);
+  }, [activeWorkspace, accessToken, persistSelectedSession]);
 
   useEffect(() => {
-    if (activeWorkspace) {
-      loadSessions();
-      // Reset active conversation when switching workspaces
-      setActiveSessionId(null);
-    }
-  }, [activeWorkspace, loadSessions]);
+    if (!activeWorkspace) return;
+    const restoredSessionId =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('session') ||
+          localStorage.getItem(`mindvault_active_session_${activeWorkspace.id}`)
+        : null;
+    setActiveSessionId(restoredSessionId);
+    void loadSessions();
+  }, [activeWorkspace?.id, loadSessions]);
 
   // Keyboard shortcut listeners (⌘K for New Chat, ⌘B for toggle sidebar)
   useEffect(() => {
@@ -119,6 +161,7 @@ const MainApp: React.FC = () => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setActiveSessionId(null);
+        persistSelectedSession(activeWorkspace?.id, null);
         setActiveView('chat');
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
@@ -128,15 +171,17 @@ const MainApp: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [activeWorkspace?.id, persistSelectedSession]);
 
   const handleSelectSession = (sessionId: string) => {
     setActiveSessionId(sessionId);
+    persistSelectedSession(activeWorkspace?.id, sessionId);
     setActiveView('chat');
   };
 
   const handleNewSession = () => {
     setActiveSessionId(null);
+    persistSelectedSession(activeWorkspace?.id, null);
     setActiveView('chat');
   };
 
@@ -178,6 +223,7 @@ const MainApp: React.FC = () => {
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
         if (activeSessionId === sessionId) {
           setActiveSessionId(null);
+          persistSelectedSession(activeWorkspace.id, null);
         }
       }
     } catch (err) {
@@ -200,6 +246,7 @@ const MainApp: React.FC = () => {
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
         if (activeSessionId === sessionId) {
           setActiveSessionId(null);
+          persistSelectedSession(activeWorkspace.id, null);
         }
       }
     } catch (err) {
@@ -333,6 +380,8 @@ const MainApp: React.FC = () => {
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
         isLoadingSessions={isLoadingSessions}
+        sessionsError={sessionsError}
+        onRetryLoadSessions={loadSessions}
         activeView={activeView}
         onSelectView={setActiveView}
         isCollapsed={isSidebarCollapsed}

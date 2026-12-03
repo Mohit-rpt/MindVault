@@ -31,6 +31,8 @@ export interface SidebarProps {
   onRenameSession: (sessionId: string, newTitle: string) => void;
   onDeleteSession: (sessionId: string) => void;
   isLoadingSessions: boolean;
+  sessionsError?: string | null;
+  onRetryLoadSessions?: () => void;
   activeView: 'chat' | 'documents' | 'search' | 'graph';
   onSelectView: (view: 'chat' | 'documents' | 'search' | 'graph') => void;
   isCollapsed: boolean;
@@ -49,6 +51,8 @@ export const ConversationSidebar: React.FC<SidebarProps> = ({
   onRenameSession,
   onDeleteSession,
   isLoadingSessions,
+  sessionsError = null,
+  onRetryLoadSessions,
   activeView,
   onSelectView,
   isCollapsed,
@@ -307,7 +311,27 @@ export const ConversationSidebar: React.FC<SidebarProps> = ({
           </div>
 
           {isLoadingSessions && sessions.length === 0 ? (
-            <div className="p-4 text-center text-xs text-theme-text-muted">Loading chats...</div>
+            <div className="space-y-1.5 px-1 py-2" aria-label="Loading conversations">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-8 rounded-xl bg-theme-surface-secondary/70 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : sessionsError && sessions.length === 0 ? (
+            <div className="p-3 m-1 rounded-xl border border-rose-500/20 bg-rose-500/10 text-center space-y-2">
+              <p className="text-[11px] text-rose-700 dark:text-rose-300">{sessionsError}</p>
+              {onRetryLoadSessions && (
+                <button
+                  type="button"
+                  onClick={onRetryLoadSessions}
+                  className="px-2.5 py-1 rounded-lg bg-theme-surface border border-theme-border text-[11px] font-medium text-theme-text hover:bg-theme-surface-hover transition-colors"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
           ) : filteredSessions.length === 0 ? (
             <div className="p-4 text-center text-xs text-theme-text-muted">
               {searchTerm ? 'No matching chats' : 'No conversation history'}

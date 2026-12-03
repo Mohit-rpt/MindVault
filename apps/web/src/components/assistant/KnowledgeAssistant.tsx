@@ -77,7 +77,9 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
 
         if (response.ok) {
           const json = await response.json();
-          const loadedMessages: ChatMessageDto[] = json.data?.items || [];
+          const loadedMessages: ChatMessageDto[] = Array.isArray(json.data)
+            ? json.data
+            : json.data?.items || [];
           setMessages(loadedMessages);
 
           // Find sources from the latest assistant message if available
@@ -416,6 +418,7 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
                 status: 'FAILED',
                 metadata: { ...(m.metadata || {}), stage: undefined },
               }));
+              void loadSessions();
               break;
             }
           }
@@ -491,8 +494,20 @@ export const KnowledgeAssistant: React.FC<KnowledgeAssistantProps> = ({
       {/* Main Messages Timeline (Centered, comfortable measure) */}
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {isLoadingMessages ? (
-          <div className="flex-1 flex items-center justify-center text-xs text-theme-text-muted">
-            Loading conversation history...
+          <div
+            className="flex-1 max-w-3xl w-full mx-auto px-4 py-6 space-y-5"
+            aria-label="Loading conversation history"
+          >
+            <div className="flex justify-end">
+              <div className="h-10 w-2/5 rounded-2xl bg-theme-surface-secondary/80 animate-pulse" />
+            </div>
+            <div className="space-y-2">
+              <div className="h-4 w-28 rounded bg-theme-surface-secondary/70 animate-pulse" />
+              <div className="h-20 w-4/5 rounded-2xl bg-theme-surface-secondary/60 animate-pulse" />
+            </div>
+            <div className="flex justify-end">
+              <div className="h-10 w-1/3 rounded-2xl bg-theme-surface-secondary/80 animate-pulse" />
+            </div>
           </div>
         ) : (
           <ChatTimeline

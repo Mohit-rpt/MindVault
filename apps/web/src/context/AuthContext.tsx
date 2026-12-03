@@ -69,7 +69,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             const userWs = await fetchWorkspaces(json.data.accessToken);
             if (userWs.length > 0 && mounted) {
-              setActiveWorkspaceState(userWs[0]);
+              const savedWorkspaceId =
+                typeof window !== 'undefined'
+                  ? localStorage.getItem('mindvault_active_workspace_id')
+                  : null;
+              const restoredWs =
+                (savedWorkspaceId && userWs.find((w) => w.id === savedWorkspaceId)) || userWs[0];
+              setActiveWorkspaceState(restoredWs);
             }
           }
         }
@@ -147,6 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setWorkspaces([]);
       setActiveWorkspaceState(null);
       if (typeof window !== 'undefined') {
+        localStorage.removeItem('mindvault_active_workspace_id');
         window.history.pushState(null, '', '/login');
         window.dispatchEvent(new PopStateEvent('popstate'));
       }
@@ -155,6 +162,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const setActiveWorkspace = (ws: WorkspaceDto) => {
     setActiveWorkspaceState(ws);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('mindvault_active_workspace_id', ws.id);
+    }
   };
 
   const refreshWorkspaces = async () => {
