@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import type { ChatMessageDto } from '@mindvault/shared';
 import { ChatMessage } from './ChatMessage';
-import { Sparkles, FileText, Network, Compass, Lightbulb } from 'lucide-react';
+import { FileText, Network, Compass, Lightbulb } from 'lucide-react';
 
 interface ChatTimelineProps {
   messages: ChatMessageDto[];
@@ -62,11 +62,6 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = ({
 
     return (
       <div className="flex-1 flex flex-col items-center justify-center px-4 py-8 max-w-2xl mx-auto w-full text-center space-y-7 animate-fadeIn">
-        {/* Brand Mark */}
-        <div className="w-12 h-12 rounded-2xl bg-theme-surface-secondary border border-theme-border/80 flex items-center justify-center text-theme-accent shadow-subtle mx-auto">
-          <Sparkles className="w-6 h-6" />
-        </div>
-
         {/* Calm Heading */}
         <div className="space-y-2">
           <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-theme-text font-sans">

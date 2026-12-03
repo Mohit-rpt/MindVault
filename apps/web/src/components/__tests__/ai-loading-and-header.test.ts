@@ -6,6 +6,7 @@ import { AIProcessingIndicator } from '../ui/AIProcessingIndicator';
 import { ChatMessage } from '../assistant/ChatMessage';
 import { ProcessingStatus } from '../documents/ProcessingStatus';
 import Logo from '../Logo';
+import { ChatTimeline } from '../assistant/ChatTimeline';
 
 function makeAssistantMessage(overrides: Partial<ChatMessageDto> = {}): ChatMessageDto {
   return {
@@ -117,5 +118,14 @@ describe('Chat Header Cleanup & AIProcessingIndicator', () => {
     expect(html).toContain('width:32px;height:32px');
     expect(html).toContain('lucide-brain');
     expect(html).toContain('text-cream');
+  });
+
+  it('renders ChatTimeline empty state with heading and subtitle without sparkle icon', () => {
+    const html = renderToStaticMarkup(React.createElement(ChatTimeline, { messages: [] }));
+    expect(html).toContain('Your knowledge, connected.');
+    expect(html).toContain(
+      'Ask questions, explore ideas, and discover insights grounded in your uploaded documents.',
+    );
+    expect(html).not.toContain('lucide-sparkles');
   });
 });
