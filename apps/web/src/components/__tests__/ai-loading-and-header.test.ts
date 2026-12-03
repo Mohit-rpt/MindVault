@@ -5,6 +5,7 @@ import type { ChatMessageDto } from '@mindvault/shared';
 import { AIProcessingIndicator } from '../ui/AIProcessingIndicator';
 import { ChatMessage } from '../assistant/ChatMessage';
 import { ProcessingStatus } from '../documents/ProcessingStatus';
+import Logo from '../Logo';
 
 function makeAssistantMessage(overrides: Partial<ChatMessageDto> = {}): ChatMessageDto {
   return {
@@ -108,5 +109,13 @@ describe('Chat Header Cleanup & AIProcessingIndicator', () => {
     );
     expect(failedHtml).not.toContain('mv-ai-ring');
     expect(failedHtml).toContain('Failed');
+  });
+
+  it('renders landing-page circular black brain Logo at 32px with cream brain icon', () => {
+    const html = renderToStaticMarkup(React.createElement(Logo, { size: 32 }));
+    expect(html).toContain('rounded-full bg-ink');
+    expect(html).toContain('width:32px;height:32px');
+    expect(html).toContain('lucide-brain');
+    expect(html).toContain('text-cream');
   });
 });

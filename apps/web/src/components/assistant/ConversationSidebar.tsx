@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import type { ChatSessionDto } from '@mindvault/shared';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import Logo from '../Logo';
 import {
-  Sparkles,
   Plus,
   Search,
   MessageSquare,
@@ -105,9 +105,7 @@ export const ConversationSidebar: React.FC<SidebarProps> = ({
             className={`flex items-center gap-2.5 cursor-pointer group ${isCollapsed ? 'justify-center' : ''}`}
             title="MindVault AI Assistant"
           >
-            <div className="w-8 h-8 rounded-xl bg-theme-surface text-theme-accent border border-theme-border flex items-center justify-center shadow-subtle group-hover:border-theme-accent/50 transition-colors">
-              <Sparkles className="w-4 h-4" />
-            </div>
+            <Logo size={32} />
             {!isCollapsed && (
               <div className="flex flex-col">
                 <span className="font-semibold text-sm tracking-tight text-theme-text font-serif">
