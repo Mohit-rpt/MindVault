@@ -152,6 +152,10 @@ export const envSchema = z
     JWT_ACCESS_SECRET: z.string().optional(),
     JWT_ACCESS_EXPIRY: z.string().default('15m'),
     COOKIE_SECRET: z.string().optional(),
+    GOOGLE_CLIENT_ID: z.string().optional(),
+    GOOGLE_CLIENT_SECRET: z.string().optional(),
+    GOOGLE_REDIRECT_URI: z.string().optional(),
+    APP_BASE_URL: z.string().optional(),
     REFRESH_TOKEN_EXPIRY_DAYS: z
       .string()
       .default('7')

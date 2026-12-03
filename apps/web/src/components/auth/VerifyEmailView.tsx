@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Mail, CheckCircle2, AlertCircle, Loader2, ArrowLeft, Send } from 'lucide-react';
+import { Mail, CheckCircle2, Loader2, ArrowLeft, Send } from 'lucide-react';
+import { AuthCard } from './AuthShell';
 
 interface VerifyEmailViewProps {
   onBackToLogin: () => void;
@@ -12,7 +13,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
   onBackToHome,
   onContinueToApp,
 }) => {
-  const [token, setToken] = useState<string | null>(() => {
+  const [token] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       return params.get('token') || null;
@@ -24,7 +25,6 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Manual request state
   const [requestEmail, setRequestEmail] = useState('');
   const [isRequesting, setIsRequesting] = useState(false);
   const [requestSent, setRequestSent] = useState(false);
@@ -63,7 +63,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
       }
     }
 
-    performVerification();
+    void performVerification();
     return () => {
       mounted = false;
     };
@@ -95,30 +95,12 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-md mx-auto p-8 rounded-2xl bg-theme-surface border border-theme-border shadow-xl backdrop-blur-sm">
-      <div className="mb-6 text-center">
-        {onBackToHome ? (
-          <button
-            type="button"
-            onClick={onBackToHome}
-            className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg hover:bg-theme-accent hover:text-white transition-all shadow-xs cursor-pointer"
-            title="Return to Home"
-          >
-            MV
-          </button>
-        ) : (
-          <div className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg">
-            MV
-          </div>
-        )}
-        <h2 className="text-2xl font-bold text-theme-text tracking-tight font-serif">
-          Email Verification
-        </h2>
-        <p className="text-xs text-theme-text-muted mt-1.5">
-          Verify your email address to secure your MindVault account
-        </p>
-      </div>
-
+    <AuthCard
+      title="Email Verification"
+      subtitle="Verify your email address to secure your MindVault account"
+      onBackToHome={onBackToHome}
+      error={!verifying && !verified ? error : null}
+    >
       {verifying && (
         <div className="py-8 flex flex-col items-center justify-center gap-3 text-center">
           <Loader2 className="w-6 h-6 animate-spin text-theme-accent" />
@@ -142,7 +124,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
           <button
             type="button"
             onClick={onContinueToApp || onBackToLogin}
-            className="w-full py-2.5 px-4 bg-theme-accent hover:opacity-90 text-white font-medium text-sm rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 px-4 bg-[#171816] hover:bg-[#2a2b28] dark:bg-theme-accent dark:hover:opacity-90 text-[#F7F5F0] font-medium text-sm rounded-xl shadow-subtle transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <span>Proceed to MindVault</span>
           </button>
@@ -151,13 +133,6 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
 
       {!verifying && !verified && (
         <div className="space-y-4">
-          {error && (
-            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
-              <span>{error}</span>
-            </div>
-          )}
-
           {requestSent ? (
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-xs flex items-start gap-2.5">
@@ -173,7 +148,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
               <button
                 type="button"
                 onClick={onBackToLogin}
-                className="w-full py-2 px-4 rounded-xl border border-theme-border text-xs text-theme-text hover:bg-theme-surface-secondary transition-colors"
+                className="w-full py-2.5 px-4 rounded-xl border border-theme-border text-xs font-medium text-theme-text hover:bg-theme-surface-secondary transition-colors"
               >
                 Return to Sign In
               </button>
@@ -181,18 +156,20 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
           ) : (
             <form onSubmit={handleRequestVerification} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-theme-text mb-1.5">
+                <label htmlFor="verify-email" className="block text-xs font-medium text-theme-text mb-1.5">
                   Request New Verification Link
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-theme-text-muted absolute left-3 top-3" />
+                  <Mail className="w-4 h-4 text-theme-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
+                    id="verify-email"
                     type="email"
                     required
+                    disabled={isRequesting}
                     value={requestEmail}
                     onChange={(e) => setRequestEmail(e.target.value)}
                     placeholder="Enter your registered email"
-                    className="w-full pl-9 pr-3 py-2 bg-theme-surface-secondary border border-theme-border rounded-xl text-sm text-theme-text placeholder-theme-text-muted focus:outline-none focus:border-theme-accent transition-colors"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-theme-surface-secondary/80 border border-theme-border rounded-xl text-sm text-theme-text placeholder-theme-text-muted focus:outline-none focus:bg-theme-surface focus:border-theme-accent focus:ring-2 focus:ring-theme-accent/15 transition-all"
                   />
                 </div>
               </div>
@@ -200,7 +177,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
               <button
                 type="submit"
                 disabled={isRequesting || !requestEmail.trim()}
-                className="w-full py-2.5 px-4 bg-theme-accent hover:opacity-90 text-white font-medium text-sm rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                className="w-full py-2.5 px-4 bg-[#171816] hover:bg-[#2a2b28] dark:bg-theme-accent dark:hover:opacity-90 text-[#F7F5F0] font-medium text-sm rounded-xl shadow-subtle transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 {isRequesting ? (
                   <>
@@ -229,6 +206,6 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
           )}
         </div>
       )}
-    </div>
+    </AuthCard>
   );
 };

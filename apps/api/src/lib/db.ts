@@ -16,6 +16,7 @@ export interface UserRecord {
   id: string;
   name: string;
   email: string;
+  googleSub?: string | null;
   passwordHash: string;
   emailVerified?: boolean;
   emailVerifiedAt?: Date | null;
@@ -160,9 +161,18 @@ export interface ChatMessageRecord {
 
 export interface IDatabaseService {
   // User operations
-  createUser(data: { name: string; email: string; passwordHash: string }): Promise<UserRecord>;
+  createUser(data: {
+    name: string;
+    email: string;
+    passwordHash: string;
+    googleSub?: string | null;
+    emailVerified?: boolean;
+    emailVerifiedAt?: Date | null;
+  }): Promise<UserRecord>;
   findUserByEmail(email: string): Promise<UserRecord | null>;
+  findUserByGoogleSub(googleSub: string): Promise<UserRecord | null>;
   findUserById(id: string): Promise<UserRecord | null>;
+  linkGoogleSub(userId: string, googleSub: string): Promise<UserRecord>;
 
   // Workspace operations
   createWorkspace(data: {
@@ -488,6 +498,9 @@ export class PrismaDatabaseService implements IDatabaseService {
     name: string;
     email: string;
     passwordHash: string;
+    googleSub?: string | null;
+    emailVerified?: boolean;
+    emailVerifiedAt?: Date | null;
   }): Promise<UserRecord> {
     return prisma.user.create({ data });
   }
@@ -496,8 +509,23 @@ export class PrismaDatabaseService implements IDatabaseService {
     return prisma.user.findUnique({ where: { email } });
   }
 
+  async findUserByGoogleSub(googleSub: string): Promise<UserRecord | null> {
+    return prisma.user.findUnique({ where: { googleSub } });
+  }
+
   async findUserById(id: string): Promise<UserRecord | null> {
     return prisma.user.findUnique({ where: { id } });
+  }
+
+  async linkGoogleSub(userId: string, googleSub: string): Promise<UserRecord> {
+    return prisma.user.update({
+      where: { id: userId },
+      data: {
+        googleSub,
+        emailVerified: true,
+        emailVerifiedAt: new Date(),
+      },
+    });
   }
 
   async createWorkspace(data: {
@@ -1487,6 +1515,9 @@ export class InMemoryDatabaseService implements IDatabaseService {
     name: string;
     email: string;
     passwordHash: string;
+    googleSub?: string | null;
+    emailVerified?: boolean;
+    emailVerifiedAt?: Date | null;
   }): Promise<UserRecord> {
     const existing = await this.findUserByEmail(data.email);
     if (existing) {
@@ -1496,7 +1527,10 @@ export class InMemoryDatabaseService implements IDatabaseService {
       id: `usr_${Math.random().toString(36).slice(2, 11)}`,
       name: data.name,
       email: data.email,
+      googleSub: data.googleSub ?? null,
       passwordHash: data.passwordHash,
+      emailVerified: data.emailVerified ?? false,
+      emailVerifiedAt: data.emailVerifiedAt ?? null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -1513,8 +1547,33 @@ export class InMemoryDatabaseService implements IDatabaseService {
     return null;
   }
 
+  async findUserByGoogleSub(googleSub: string): Promise<UserRecord | null> {
+    for (const user of this.users.values()) {
+      if (user.googleSub && user.googleSub === googleSub) {
+        return user;
+      }
+    }
+    return null;
+  }
+
   async findUserById(id: string): Promise<UserRecord | null> {
     return this.users.get(id) || null;
+  }
+
+  async linkGoogleSub(userId: string, googleSub: string): Promise<UserRecord> {
+    const user = this.users.get(userId);
+    if (!user) {
+      throw new Error('User not found');
+    }
+    const updated: UserRecord = {
+      ...user,
+      googleSub,
+      emailVerified: true,
+      emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+      updatedAt: new Date(),
+    };
+    this.users.set(userId, updated);
+    return updated;
   }
 
   async createWorkspace(data: {

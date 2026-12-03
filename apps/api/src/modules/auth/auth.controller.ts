@@ -22,7 +22,18 @@ import {
   ResendVerificationRequestSchema,
   DeleteAccountRequestSchema,
 } from './auth.schemas.js';
+import { randomBytes } from 'node:crypto';
 import { getClientIp, resetRateLimitKey } from '../../middleware/redisRateLimiter.js';
+import {
+  buildGoogleAuthorizationUrl,
+  exchangeGoogleCodeForIdToken,
+  getGoogleOAuthConfig,
+  isGoogleOAuthConfigured,
+  safeCompareStrings,
+  verifyGoogleIdToken,
+} from './google-oauth.js';
+
+const GOOGLE_OAUTH_STATE_COOKIE = 'mindvault_google_oauth_state';
 
 export class AuthController {
   async register(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -349,6 +360,89 @@ export class AuthController {
       });
     } catch (err) {
       next(err);
+    }
+  }
+
+  googleStatus(_req: Request, res: Response): void {
+    res.status(200).json({
+      success: true,
+      data: { enabled: isGoogleOAuthConfigured() },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  }
+
+  googleStart(req: Request, res: Response): void {
+    const mode = req.query.mode === 'register' ? 'register' : 'login';
+    const returnPath = mode === 'register' ? '/register' : '/login';
+    const config = getGoogleOAuthConfig();
+
+    if (!config) {
+      const msg = encodeURIComponent(
+        'Google Sign-In is not configured on this server. Configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI.',
+      );
+      res.redirect(302, `${returnPath}?auth_error=${msg}`);
+      return;
+    }
+
+    const state = randomBytes(24).toString('hex');
+    res.cookie(GOOGLE_OAUTH_STATE_COOKIE, `${state}.${mode}`, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: 10 * 60 * 1000,
+      path: '/',
+    });
+
+    res.redirect(302, buildGoogleAuthorizationUrl(config, state));
+  }
+
+  async googleCallback(req: Request, res: Response): Promise<void> {
+    const rawCookie = req.cookies?.[GOOGLE_OAUTH_STATE_COOKIE];
+    res.clearCookie(GOOGLE_OAUTH_STATE_COOKIE, { path: '/' });
+
+    const [expectedState, cookieMode] =
+      typeof rawCookie === 'string' ? rawCookie.split('.') : ['', 'login'];
+    const returnPath = cookieMode === 'register' ? '/register' : '/login';
+
+    const redirectWithError = (message: string) => {
+      res.redirect(302, `${returnPath}?auth_error=${encodeURIComponent(message)}`);
+    };
+
+    try {
+      const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+      if (oauthError) {
+        redirectWithError(
+          oauthError === 'access_denied'
+            ? 'Google sign-in was cancelled.'
+            : `Google authentication failed (${oauthError}).`,
+        );
+        return;
+      }
+
+      const config = getGoogleOAuthConfig();
+      if (!config) {
+        redirectWithError('Google Sign-In is not configured on this server.');
+        return;
+      }
+
+      const code = typeof req.query.code === 'string' ? req.query.code : '';
+      const state = typeof req.query.state === 'string' ? req.query.state : '';
+
+      if (!code || !state || !expectedState || !safeCompareStrings(state, expectedState)) {
+        redirectWithError('Invalid or expired Google sign-in session. Please try again.');
+        return;
+      }
+
+      const idToken = await exchangeGoogleCodeForIdToken(code, config);
+      const profile = await verifyGoogleIdToken(idToken, config.clientId);
+      const result = await authService.authenticateWithGoogle(profile);
+
+      setRefreshTokenCookie(res, result.refreshToken);
+      res.redirect(302, '/');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to complete Google sign-in. Please try again.';
+      redirectWithError(msg);
     }
   }
 }

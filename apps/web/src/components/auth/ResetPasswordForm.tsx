@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Lock, AlertCircle, CheckCircle2, Loader2, ArrowLeft, KeyRound } from 'lucide-react';
+import { CheckCircle2, Loader2, ArrowLeft, KeyRound } from 'lucide-react';
+import { AuthCard, PasswordInput } from './AuthShell';
 
 interface ResetPasswordFormProps {
   token?: string;
@@ -74,37 +75,12 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({
   };
 
   return (
-    <div className="w-full max-w-md mx-auto p-8 rounded-2xl bg-theme-surface border border-theme-border shadow-xl backdrop-blur-sm">
-      <div className="mb-6 text-center">
-        {onBackToHome ? (
-          <button
-            type="button"
-            onClick={onBackToHome}
-            className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg hover:bg-theme-accent hover:text-white transition-all shadow-xs cursor-pointer"
-            title="Return to Home"
-          >
-            MV
-          </button>
-        ) : (
-          <div className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg">
-            MV
-          </div>
-        )}
-        <h2 className="text-2xl font-bold text-theme-text tracking-tight font-serif">
-          Set New Password
-        </h2>
-        <p className="text-xs text-theme-text-muted mt-1.5">
-          Enter and confirm your new secure password below
-        </p>
-      </div>
-
-      {error && (
-        <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
-          <span>{error}</span>
-        </div>
-      )}
-
+    <AuthCard
+      title="Set New Password"
+      subtitle="Enter and confirm your new secure password below"
+      onBackToHome={onBackToHome}
+      error={error}
+    >
       {isSuccess ? (
         <div className="space-y-4">
           <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-xs flex items-start gap-2.5">
@@ -120,7 +96,7 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({
           <button
             type="button"
             onClick={onSuccess}
-            className="w-full py-2.5 px-4 bg-theme-accent hover:opacity-90 text-white font-medium text-sm rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 px-4 bg-[#171816] hover:bg-[#2a2b28] dark:bg-theme-accent dark:hover:opacity-90 text-[#F7F5F0] font-medium text-sm rounded-xl shadow-subtle transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <KeyRound className="w-4 h-4" />
             <span>Sign In Now</span>
@@ -130,60 +106,59 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           {!initialToken && (
             <div>
-              <label className="block text-xs font-medium text-theme-text mb-1.5">
+              <label htmlFor="reset-token" className="block text-xs font-medium text-theme-text mb-1.5">
                 Reset Token
               </label>
               <input
+                id="reset-token"
                 type="text"
                 required
+                disabled={isSubmitting}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="Paste reset token here"
-                className="w-full px-3 py-2 bg-theme-surface-secondary border border-theme-border rounded-xl text-xs font-mono text-theme-text placeholder-theme-text-muted focus:outline-none focus:border-theme-accent transition-colors"
+                className="w-full px-3.5 py-2.5 bg-theme-surface-secondary/80 border border-theme-border rounded-xl text-xs font-mono text-theme-text placeholder-theme-text-muted focus:outline-none focus:bg-theme-surface focus:border-theme-accent focus:ring-2 focus:ring-theme-accent/15 transition-all"
               />
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-theme-text mb-1.5">
+            <label htmlFor="reset-new-password" className="block text-xs font-medium text-theme-text mb-1.5">
               New Password
             </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-theme-text-muted absolute left-3 top-3" />
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="At least 8 characters"
-                className="w-full pl-9 pr-3 py-2 bg-theme-surface-secondary border border-theme-border rounded-xl text-sm text-theme-text placeholder-theme-text-muted focus:outline-none focus:border-theme-accent transition-colors"
-              />
-            </div>
+            <PasswordInput
+              id="reset-new-password"
+              value={newPassword}
+              onChange={setNewPassword}
+              minLength={8}
+              placeholder="At least 8 characters"
+              autoComplete="new-password"
+              disabled={isSubmitting}
+            />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-theme-text mb-1.5">
+            <label
+              htmlFor="reset-confirm-password"
+              className="block text-xs font-medium text-theme-text mb-1.5"
+            >
               Confirm New Password
             </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-theme-text-muted absolute left-3 top-3" />
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Re-enter new password"
-                className="w-full pl-9 pr-3 py-2 bg-theme-surface-secondary border border-theme-border rounded-xl text-sm text-theme-text placeholder-theme-text-muted focus:outline-none focus:border-theme-accent transition-colors"
-              />
-            </div>
+            <PasswordInput
+              id="reset-confirm-password"
+              value={confirmPassword}
+              onChange={setConfirmPassword}
+              minLength={8}
+              placeholder="Re-enter new password"
+              autoComplete="new-password"
+              disabled={isSubmitting}
+            />
           </div>
 
           <button
             type="submit"
             disabled={isSubmitting || !token.trim() || newPassword.length < 8}
-            className="w-full py-2.5 px-4 bg-theme-accent hover:opacity-90 text-white font-medium text-sm rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+            className="w-full py-2.5 px-4 bg-[#171816] hover:bg-[#2a2b28] dark:bg-theme-accent dark:hover:opacity-90 text-[#F7F5F0] font-medium text-sm rounded-xl shadow-subtle transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
           >
             {isSubmitting ? (
               <>
@@ -207,6 +182,6 @@ export const ResetPasswordForm: React.FC<ResetPasswordFormProps> = ({
           </div>
         </form>
       )}
-    </div>
+    </AuthCard>
   );
 };

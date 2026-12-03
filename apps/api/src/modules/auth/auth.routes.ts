@@ -92,6 +92,19 @@ authRouter.post('/login', loginRateLimiter, (req, res, next) => {
   authController.login(req, res, next);
 });
 
+// Google OAuth 2.0 / OpenID Connect endpoints
+authRouter.get('/google/status', (req, res) => {
+  authController.googleStatus(req, res);
+});
+
+authRouter.get('/google/start', (req, res) => {
+  authController.googleStart(req, res);
+});
+
+authRouter.get('/google/callback', (req, res) => {
+  void authController.googleCallback(req, res);
+});
+
 // Password reset endpoints
 authRouter.post('/forgot-password', forgotPasswordRateLimiter, (req, res, next) => {
   authController.forgotPassword(req, res, next);

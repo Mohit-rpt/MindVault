@@ -9,6 +9,7 @@ import { VerifyEmailView } from './components/auth/VerifyEmailView';
 import { LandingPage } from './components/landing/LandingPage';
 import { ConversationSidebar } from './components/assistant/ConversationSidebar';
 import { KnowledgeAssistant } from './components/assistant/KnowledgeAssistant';
+import Logo from './components/Logo';
 import { DocumentLibrary } from './components/documents/DocumentLibrary';
 import { KnowledgeSearch } from './components/search/KnowledgeSearch';
 import { KnowledgeGraphView } from './components/graph/KnowledgeGraphView';
@@ -257,10 +258,8 @@ const MainApp: React.FC = () => {
   // Loading Screen
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-theme-bg flex flex-col items-center justify-center text-theme-text-muted gap-3">
-        <div className="w-9 h-9 rounded-xl bg-theme-accent/15 border border-theme-accent/25 flex items-center justify-center text-theme-accent font-serif font-bold text-sm">
-          MV
-        </div>
+      <div className="min-h-screen bg-theme-bg flex flex-col items-center justify-center text-theme-text-muted gap-3.5">
+        <Logo size={38} />
         <div className="flex items-center gap-2 text-xs font-mono">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-theme-accent" />
           <span>Opening MindVault...</span>
@@ -271,85 +270,49 @@ const MainApp: React.FC = () => {
 
   // Unauthenticated Portal & Public Landing Page
   if (!user) {
-    if (currentPath === '/login') {
+    if (
+      currentPath === '/login' ||
+      currentPath === '/register' ||
+      currentPath === '/forgot-password' ||
+      currentPath === '/reset-password' ||
+      currentPath === '/verify-email'
+    ) {
       return (
-        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-md">
-            <LoginForm
-              onSwitchToRegister={() => navigateTo('/register')}
-              onForgotPassword={() => navigateTo('/forgot-password')}
-              onBackToHome={() => navigateTo('/')}
-            />
-
-            <footer className="mt-8 text-center text-xs text-theme-text-muted">
-              MindVault • Evidence-Grounded AI Knowledge Companion
-            </footer>
-          </div>
-        </div>
-      );
-    }
-
-    if (currentPath === '/register') {
-      return (
-        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-md">
-            <RegisterForm
-              onSwitchToLogin={() => navigateTo('/login')}
-              onBackToHome={() => navigateTo('/')}
-            />
-
-            <footer className="mt-8 text-center text-xs text-theme-text-muted">
-              MindVault • Evidence-Grounded AI Knowledge Companion
-            </footer>
-          </div>
-        </div>
-      );
-    }
-
-    if (currentPath === '/forgot-password') {
-      return (
-        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-md">
-            <ForgotPasswordForm
-              onBackToLogin={() => navigateTo('/login')}
-              onBackToHome={() => navigateTo('/')}
-            />
-
-            <footer className="mt-8 text-center text-xs text-theme-text-muted">
-              MindVault • Evidence-Grounded AI Knowledge Companion
-            </footer>
-          </div>
-        </div>
-      );
-    }
-
-    if (currentPath === '/reset-password') {
-      return (
-        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-md">
-            <ResetPasswordForm
-              onSuccess={() => navigateTo('/login')}
-              onBackToLogin={() => navigateTo('/login')}
-              onBackToHome={() => navigateTo('/')}
-            />
-
-            <footer className="mt-8 text-center text-xs text-theme-text-muted">
-              MindVault • Evidence-Grounded AI Knowledge Companion
-            </footer>
-          </div>
-        </div>
-      );
-    }
-
-    if (currentPath === '/verify-email') {
-      return (
-        <div className="min-h-screen bg-theme-bg text-theme-text flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-md">
-            <VerifyEmailView
-              onBackToLogin={() => navigateTo('/login')}
-              onBackToHome={() => navigateTo('/')}
-              onContinueToApp={() => navigateTo('/login')}
-            />
+        <div className="min-h-screen bg-theme-bg bg-[radial-gradient(ellipse_at_top,rgba(143,122,97,0.09),transparent_65%)] text-theme-text flex flex-col items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-[420px]">
+            {currentPath === '/login' && (
+              <LoginForm
+                onSwitchToRegister={() => navigateTo('/register')}
+                onForgotPassword={() => navigateTo('/forgot-password')}
+                onBackToHome={() => navigateTo('/')}
+              />
+            )}
+            {currentPath === '/register' && (
+              <RegisterForm
+                onSwitchToLogin={() => navigateTo('/login')}
+                onBackToHome={() => navigateTo('/')}
+              />
+            )}
+            {currentPath === '/forgot-password' && (
+              <ForgotPasswordForm
+                onBackToLogin={() => navigateTo('/login')}
+                onBackToHome={() => navigateTo('/')}
+              />
+            )}
+            {currentPath === '/reset-password' && (
+              <ResetPasswordForm
+                onSuccess={() => navigateTo('/login')}
+                onBackToLogin={() => navigateTo('/login')}
+                onBackToHome={() => navigateTo('/')}
+              />
+            )}
+            {currentPath === '/verify-email' && (
+              <VerifyEmailView
+                onBackToLogin={() => navigateTo('/login')}
+                onBackToHome={() => navigateTo('/')}
+                onContinueToApp={() => navigateTo('/login')}
+              />
+            )}
 
             <footer className="mt-8 text-center text-xs text-theme-text-muted">
               MindVault • Evidence-Grounded AI Knowledge Companion

@@ -20,6 +20,7 @@ import {
 } from './auth.security.js';
 import { env } from '../../config/env.js';
 import type { EmailVerificationStatusDto } from './auth.schemas.js';
+import type { GoogleUserProfile } from './google-oauth.js';
 
 export class AuthService {
   async register(data: RegisterRequest): Promise<{
@@ -108,7 +109,7 @@ export class AuthService {
     const normalizedEmail = data.email.toLowerCase().trim();
 
     const user = await dbService.findUserByEmail(normalizedEmail);
-    if (!user) {
+    if (!user || !user.passwordHash || !user.passwordHash.startsWith('$')) {
       const error = new Error('Invalid email or password');
       (error as unknown as { statusCode: number; code: string }).statusCode = 401;
       (error as unknown as { statusCode: number; code: string }).code = 'INVALID_CREDENTIALS';
@@ -430,6 +431,15 @@ export class AuthService {
       throw error;
     }
 
+    if (!user.passwordHash || !user.passwordHash.startsWith('$')) {
+      const error = new Error(
+        'This account uses Google Sign-In without a password. Use Forgot Password to set a password before deleting.',
+      );
+      (error as unknown as { statusCode: number; code: string }).statusCode = 401;
+      (error as unknown as { statusCode: number; code: string }).code = 'PASSWORD_NOT_SET';
+      throw error;
+    }
+
     const isValid = await verifyPassword(passwordConfirmation, user.passwordHash);
     if (!isValid) {
       const error = new Error('Incorrect password confirmation. Account deletion rejected.');
@@ -439,6 +449,121 @@ export class AuthService {
     }
 
     await dbService.deleteUserAccount(userId);
+  }
+
+  /**
+   * Authenticates or registers a user via a server-verified Google OIDC profile.
+   * Uses Google's stable `sub` identifier as primary key, safely links verified emails,
+   * and preserves workspace provisioning and rotating refresh sessions.
+   */
+  async authenticateWithGoogle(profile: GoogleUserProfile): Promise<{
+    user: UserDto;
+    accessToken: string;
+    refreshToken: string;
+    activeWorkspace?: WorkspaceDto;
+  }> {
+    if (!profile.emailVerified) {
+      const error = new Error('Your Google account email address is not verified.');
+      (error as unknown as { statusCode: number; code: string }).statusCode = 403;
+      (error as unknown as { statusCode: number; code: string }).code = 'GOOGLE_EMAIL_UNVERIFIED';
+      throw error;
+    }
+
+    const normalizedEmail = profile.email.toLowerCase().trim();
+    let user = await dbService.findUserByGoogleSub(profile.sub);
+    let activeWorkspace: WorkspaceDto | undefined;
+
+    if (!user) {
+      const existingByEmail = await dbService.findUserByEmail(normalizedEmail);
+      if (existingByEmail) {
+        if (existingByEmail.googleSub && existingByEmail.googleSub !== profile.sub) {
+          const error = new Error('This email is already linked to a different Google account.');
+          (error as unknown as { statusCode: number; code: string }).statusCode = 409;
+          (error as unknown as { statusCode: number; code: string }).code = 'GOOGLE_ACCOUNT_CONFLICT';
+          throw error;
+        }
+        user = await dbService.linkGoogleSub(existingByEmail.id, profile.sub);
+      } else {
+        const displayName =
+          profile.name && profile.name.trim().length > 0
+            ? profile.name.trim()
+            : normalizedEmail.split('@')[0] || 'MindVault User';
+
+        user = await dbService.createUser({
+          name: displayName,
+          email: normalizedEmail,
+          passwordHash: '',
+          googleSub: profile.sub,
+          emailVerified: true,
+          emailVerifiedAt: new Date(),
+        });
+
+        const baseSlug =
+          displayName
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, '-')
+            .replace(/-+/g, '-')
+            .replace(/^-|-$/g, '') || 'workspace';
+        const uniqueSlug = `${baseSlug}-${Math.random().toString(36).slice(2, 7)}`;
+
+        const { workspace, member } = await dbService.createWorkspace({
+          name: `${displayName}'s Workspace`,
+          slug: uniqueSlug,
+          ownerId: user.id,
+        });
+
+        activeWorkspace = {
+          id: workspace.id,
+          name: workspace.name,
+          slug: workspace.slug,
+          createdAt: workspace.createdAt.toISOString(),
+          updatedAt: workspace.updatedAt.toISOString(),
+          role: member.role,
+        };
+      }
+    }
+
+    if (!activeWorkspace) {
+      const workspaces = await dbService.findUserWorkspaces(user.id);
+      if (workspaces.length > 0) {
+        const firstWs = workspaces[0];
+        activeWorkspace = {
+          id: firstWs.id,
+          name: firstWs.name,
+          slug: firstWs.slug,
+          createdAt: firstWs.createdAt.toISOString(),
+          updatedAt: firstWs.updatedAt.toISOString(),
+          role: firstWs.role,
+        };
+      }
+    }
+
+    const refreshToken = generateRefreshToken();
+    const refreshTokenHash = hashRefreshToken(refreshToken);
+    const expiresAt = getRefreshTokenExpiry();
+
+    await dbService.createSession({
+      userId: user.id,
+      refreshTokenHash,
+      expiresAt,
+    });
+
+    const userDto: UserDto = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      createdAt: user.createdAt.toISOString(),
+      updatedAt: user.updatedAt.toISOString(),
+    };
+
+    const accessToken = generateAccessToken(user);
+
+    return {
+      user: userDto,
+      accessToken,
+      refreshToken,
+      activeWorkspace,
+    };
   }
 }
 

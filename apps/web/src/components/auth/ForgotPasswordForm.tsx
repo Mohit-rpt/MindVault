@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Mail, AlertCircle, CheckCircle2, Loader2, ArrowLeft } from 'lucide-react';
+import { Mail, CheckCircle2, Loader2, ArrowLeft } from 'lucide-react';
+import { AuthCard } from './AuthShell';
 
 interface ForgotPasswordFormProps {
   onBackToLogin: () => void;
@@ -41,37 +42,12 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
   };
 
   return (
-    <div className="w-full max-w-md mx-auto p-8 rounded-2xl bg-theme-surface border border-theme-border shadow-xl backdrop-blur-sm">
-      <div className="mb-6 text-center">
-        {onBackToHome ? (
-          <button
-            type="button"
-            onClick={onBackToHome}
-            className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg hover:bg-theme-accent hover:text-white transition-all shadow-xs cursor-pointer"
-            title="Return to Home"
-          >
-            MV
-          </button>
-        ) : (
-          <div className="w-10 h-10 rounded-xl bg-theme-accent/10 border border-theme-accent/20 flex items-center justify-center text-theme-accent mx-auto mb-3 font-serif font-bold text-lg">
-            MV
-          </div>
-        )}
-        <h2 className="text-2xl font-bold text-theme-text tracking-tight font-serif">
-          Reset Your Password
-        </h2>
-        <p className="text-xs text-theme-text-muted mt-1.5">
-          Enter your registered email address and we&apos;ll send you instructions to reset your password.
-        </p>
-      </div>
-
-      {error && (
-        <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
-          <span>{error}</span>
-        </div>
-      )}
-
+    <AuthCard
+      title="Reset Your Password"
+      subtitle="Enter your registered email address and we'll send you instructions to reset your password."
+      onBackToHome={onBackToHome}
+      error={error}
+    >
       {submitted ? (
         <div className="space-y-4">
           <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-xs flex items-start gap-2.5">
@@ -88,7 +64,7 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
           <button
             type="button"
             onClick={onBackToLogin}
-            className="w-full py-2.5 px-4 bg-theme-accent hover:opacity-90 text-white font-medium text-sm rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 px-4 bg-[#171816] hover:bg-[#2a2b28] dark:bg-theme-accent dark:hover:opacity-90 text-[#F7F5F0] font-medium text-sm rounded-xl shadow-subtle transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Return to Sign In</span>
@@ -97,18 +73,21 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-theme-text mb-1.5">
+            <label htmlFor="forgot-email" className="block text-xs font-medium text-theme-text mb-1.5">
               Email Address
             </label>
             <div className="relative">
-              <Mail className="w-4 h-4 text-theme-text-muted absolute left-3 top-3" />
+              <Mail className="w-4 h-4 text-theme-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                id="forgot-email"
                 type="email"
                 required
+                autoComplete="email"
+                disabled={isSubmitting}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full pl-9 pr-3 py-2 bg-theme-surface-secondary border border-theme-border rounded-xl text-sm text-theme-text placeholder-theme-text-muted focus:outline-none focus:border-theme-accent transition-colors"
+                className="w-full pl-10 pr-3.5 py-2.5 bg-theme-surface-secondary/80 border border-theme-border rounded-xl text-sm text-theme-text placeholder-theme-text-muted focus:outline-none focus:bg-theme-surface focus:border-theme-accent focus:ring-2 focus:ring-theme-accent/15 transition-all disabled:opacity-60"
               />
             </div>
           </div>
@@ -116,7 +95,7 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
           <button
             type="submit"
             disabled={isSubmitting || !email.trim()}
-            className="w-full py-2.5 px-4 bg-theme-accent hover:opacity-90 text-white font-medium text-sm rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+            className="w-full py-2.5 px-4 bg-[#171816] hover:bg-[#2a2b28] dark:bg-theme-accent dark:hover:opacity-90 text-[#F7F5F0] font-medium text-sm rounded-xl shadow-subtle transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
           >
             {isSubmitting ? (
               <>
@@ -140,6 +119,6 @@ export const ForgotPasswordForm: React.FC<ForgotPasswordFormProps> = ({
           </div>
         </form>
       )}
-    </div>
+    </AuthCard>
   );
 };
