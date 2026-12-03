@@ -1,6 +1,7 @@
 import React from 'react';
 import type { DocumentStatus } from '@mindvault/shared';
-import { CheckCircle2, AlertCircle, Loader2, Clock, Trash2 } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Clock, Trash2 } from 'lucide-react';
+import { AIProcessingIndicator } from '../ui/AIProcessingIndicator';
 
 interface ProcessingStatusProps {
   status: DocumentStatus;
@@ -25,10 +26,10 @@ export const ProcessingStatus: React.FC<ProcessingStatusProps> = ({
     case 'PROCESSING':
       return (
         <span
-          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/25 animate-pulse"
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/25"
           title={stage ? `Stage: ${stage}` : undefined}
         >
-          <Loader2 className="w-3 h-3 animate-spin text-blue-600 dark:text-blue-400" />
+          <AIProcessingIndicator size="xs" label={stage || 'Processing document'} />
           {stage || 'Processing'}
         </span>
       );

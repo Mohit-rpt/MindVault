@@ -7,12 +7,11 @@ import {
   AlertCircle,
   ZoomIn,
   X,
-  Zap,
   RotateCcw,
-  Sparkles,
 } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { GroundingBadge } from './GroundingBadge';
+import { AIProcessingIndicator } from '../ui/AIProcessingIndicator';
 
 interface ChatMessageProps {
   message: ChatMessageDto;
@@ -102,39 +101,31 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
           /* ASSISTANT MESSAGE: Natural, breathable, non-card typography */
           <div className="w-full max-w-3xl flex gap-3.5 items-start">
             {/* MindVault Mark */}
-            <div className="w-7 h-7 rounded-xl bg-theme-surface-secondary text-theme-accent border border-theme-border/80 flex items-center justify-center shrink-0 mt-0.5 shadow-subtle">
-              <Sparkles className="w-3.5 h-3.5" />
-            </div>
-
             <div className="flex-1 min-w-0 space-y-2">
-              {/* Assistant Attribution Row */}
-              <div className="flex items-center justify-between text-xs text-theme-text-muted">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-theme-text text-xs tracking-tight">
-                    MindVault
-                  </span>
-
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
-                    <Zap className="w-2.5 h-2.5 fill-current" />
-                    <span>Gemini 3.8 Flash</span>
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1 text-[11px]">
-                  <span>
-                    {new Date(message.createdAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </span>
-                </div>
+              {/* Timestamp Row */}
+              <div className="flex items-center justify-end text-[11px] text-theme-text-muted">
+                <span>
+                  {new Date(message.createdAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
               </div>
 
               {/* Assistant Rich Markdown Content */}
               <div className="relative">
                 {isStreaming && !message.content ? (
-                  <div className="flex items-center gap-2 py-1 text-xs text-theme-text-muted">
-                    <span className="inline-block w-1.5 h-1.5 rounded-full bg-theme-accent animate-pulse" />
+                  <div className="flex items-center gap-2.5 py-1 text-xs text-theme-text-muted">
+                    <AIProcessingIndicator
+                      size="sm"
+                      label={
+                        message.metadata?.stage === 'preparing'
+                          ? 'Preparing your question'
+                          : message.metadata?.stage === 'searching'
+                            ? 'Searching your knowledge'
+                            : 'Generating answer'
+                      }
+                    />
                     <span>
                       {message.metadata?.stage === 'preparing'
                         ? 'Preparing your question...'

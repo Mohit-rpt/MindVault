@@ -186,10 +186,72 @@ body {
   display: none;
 }
 
+/* AIProcessingIndicator: 16-segment radial pill ring animation */
+@keyframes mv-ring-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mv-pill-wave {
+  0%,
+  100% {
+    stroke-dashoffset: 5;
+    opacity: 0.92;
+  }
+  30% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  65% {
+    stroke-dashoffset: 5;
+    opacity: 0.35;
+  }
+  82% {
+    stroke-dashoffset: 5;
+    opacity: 0.92;
+  }
+}
+
+@keyframes mv-pill-color {
+  0%,
+  100% {
+    stroke: #0084ff;
+  }
+  33% {
+    stroke: #7c3aed;
+  }
+  66% {
+    stroke: #ec4899;
+  }
+}
+
+.mv-ai-ring {
+  animation: mv-ring-spin 8s linear infinite;
+  transform-origin: center;
+}
+
+.mv-ai-segment {
+  stroke: #0084ff;
+  animation:
+    mv-pill-wave 1.8s ease-in-out infinite,
+    mv-pill-color 7.2s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-live-demo],
   [data-live-demo] * {
     animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .mv-ai-ring,
+  .mv-ai-segment {
+    animation: none !important;
+    stroke-dashoffset: 3.5;
+    opacity: 0.85;
   }
 }
